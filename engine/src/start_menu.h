@@ -44,13 +44,14 @@ struct BootAction {
   std::string mode_id;
   std::string level;
   std::string portal_dest;  // destination level for Portal mode's spawn level-link portal
+  bool ghost_regular_model = false;
 };
 
 class BootModeMenu {
  public:
   void configure(std::vector<ModeEntry> modes, std::vector<std::string> levels,
                  std::string initial_level, std::string initial_mode = "none",
-                 std::string initial_portal_dest = {});
+                 std::string initial_portal_dest = {}, bool initial_ghost_regular = false);
 
   size_t mode_cursor() const { return mode_cursor_; }
   size_t level_cursor() const { return level_cursor_; }
@@ -58,6 +59,7 @@ class BootModeMenu {
   std::string selected_mode_id() const;
   std::string selected_level() const;
   std::string selected_portal_dest() const;
+  bool selected_ghost_regular_model() const { return ghost_regular_model_; }
 
   BootAction on_key(MenuKey key);
   std::vector<std::string> render_lines() const;
@@ -70,6 +72,7 @@ class BootModeMenu {
   size_t mode_cursor_ = 0;
   size_t level_cursor_ = 0;
   size_t portal_dest_cursor_ = 0;
+  bool ghost_regular_model_ = false;
 };
 
 enum class MenuActionKind {
@@ -80,6 +83,7 @@ enum class MenuActionKind {
   VideoReplay,
   SwitchLevel,
   SetPortalDest,
+  ToggleGhostModel,
   SwitchMode,
   OptionToggleSplit,
   OptionCycleP1,
@@ -119,6 +123,8 @@ class StartMenu {
   void set_current_level(std::string level);
   void set_portal_dest(std::string level);
   const std::string& portal_dest() const { return portal_dest_; }
+  void set_ghost_regular_model(bool regular) { ghost_regular_model_ = regular; }
+  bool ghost_regular_model() const { return ghost_regular_model_; }
 
   bool is_open() const { return open_; }
   Screen screen() const { return screen_; }
@@ -140,7 +146,7 @@ class StartMenu {
   std::vector<std::string> render_lines(bool recording, double rec_seconds, const OptionsView* opts = nullptr) const;
 
  private:
-  enum class MainItem { Resume, Restart, LevelSelect, PortalDest, ModeSelect, Options, Record, VideoReplay, Quit };
+  enum class MainItem { Resume, Restart, LevelSelect, PortalDest, GhostModel, ModeSelect, Options, Record, VideoReplay, Quit };
 
   std::vector<MainItem> main_items() const;
   void sync_level_cursor();
@@ -156,6 +162,7 @@ class StartMenu {
   std::vector<ModeEntry> modes_;
   std::string current_mode_;
   bool has_restart_ = false;
+  bool ghost_regular_model_ = false;
   size_t main_cursor_ = 0;
   size_t level_cursor_ = 0;
   size_t portal_dest_cursor_ = 0;

@@ -68,7 +68,7 @@ struct Options {
   bool level_given = false;  // --level was passed (otherwise a missing default falls back to the first level)
   bool mute = false, text_hud = false, timer = false, overlay = false, fog = false, spawn = false, skate = false, fxdemo = false, no_help = false;
   bool list_pads = false, list_levels = false, list_experiments = false, record_auto = false;
-  bool mode_given = false, no_experiments = false, mode_select = false;
+  bool mode_given = false, no_experiments = false, mode_select = false, ghost_regular_model = false;
 };
 
 bool parse(int argc, char** argv, Options* o) {
@@ -77,6 +77,11 @@ bool parse(int argc, char** argv, Options* o) {
     auto need = [&](int n) { return i + n < argc; };
     if (a == "--level" && need(1)) { o->level = argv[++i]; o->level_given = true; }
     else if (a == "--portal-dest" && need(1)) o->portal_dest = argv[++i];
+    else if (a == "--ghost-model" && need(1)) {
+      std::string m = argv[++i];
+      for (char& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      o->ghost_regular_model = (m == "regular" || m == "tony" || m == "hawk" || m == "solid");
+    }
     else if (a == "--geometry" && need(1)) o->geometry.push_back(argv[++i]);
     else if (a == "--library" && need(1)) o->library.push_back(argv[++i]);
     else if (a == "--trg" && need(1)) o->trg = argv[++i];
@@ -474,7 +479,7 @@ bool run_boot_mode_select(thps::GlWindow& win, Options* opt) {
   if (!opt->no_experiments && opt->experiments.size() == 1) init_mode = lower(opt->experiments[0]);
 
   thps::BootModeMenu menu;
-  menu.configure(modes, std::move(levels), opt->level, init_mode, opt->portal_dest);
+  menu.configure(modes, std::move(levels), opt->level, init_mode, opt->portal_dest, opt->ghost_regular_model);
 
   thps::Renderer r;
   if (!r.init(&err)) return true;
@@ -507,6 +512,7 @@ bool run_boot_mode_select(thps::GlWindow& win, Options* opt) {
       if (!act.portal_dest.empty()) {
         opt->portal_dest = act.portal_dest;
       }
+      opt->ghost_regular_model = act.ghost_regular_model;
       chosen = true;
       done = true;
     } else if (act.kind == thps::BootActionKind::Quit) {
@@ -576,6 +582,7 @@ constexpr int kDefaultVolumePct = 50;  // 50% master volume attenuation across a
 struct GameSettings {
   bool sound_enabled = true;
   bool new_moveset = true;
+  bool ghost_regular_model = false;
 };
 
 // Loads the chosen level and runs it until the player leaves or switches level/mode (or renders the headless --screenshot run).
@@ -943,6 +950,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     ensure_player2();
   }
 
+  ctx.ghost_regular_model = settings.ghost_regular_model;
   if (!experiments.init(ctx, &err)) { report("%s\n", err.c_str()); return 1; }
   if (experiments.size() > 0) std::printf("experiments: %zu active\n", experiments.size());
 
@@ -1204,6 +1212,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     else if (opt.experiments.size() > 1) cur_mode = "custom";
     start_menu.configure(std::move(menu_levels), opt.level, thps::build_mode_list(exper::Host::registered_names()), cur_mode, opt.skate);
     if (peer.scene) start_menu.set_portal_dest(peer.level_name);
+    start_menu.set_ghost_regular_model(settings.ghost_regular_model);
   }
   std::vector<std::string> last_menu;
 
@@ -1374,6 +1383,12 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
         }
         break;
       }
+      case thps::MenuActionKind::ToggleGhostModel:
+        settings.ghost_regular_model = !settings.ghost_regular_model;
+        ctx.ghost_regular_model = settings.ghost_regular_model;
+        start_menu.set_ghost_regular_model(settings.ghost_regular_model);
+        start_menu.set_status(settings.ghost_regular_model ? "ghost model: tony hawk" : "ghost model: translucent");
+        break;
       case thps::MenuActionKind::SwitchMode:
         if (next_mode) *next_mode = act.mode;
         running = false;
@@ -1955,6 +1970,7 @@ int main(int argc, char** argv) {
   GameSettings game_settings;
   game_settings.sound_enabled = !opt.mute;
   game_settings.new_moveset = true;
+  game_settings.ghost_regular_model = opt.ghost_regular_model;
   int code = 0;
   while (true) {
     std::string next_level, next_mode;

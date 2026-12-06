@@ -304,6 +304,37 @@ int main() {
     check(!sm.is_open(), "picking portal dest closes pause menu");
   }
 
+  // Ghost Model Swap (Translucent <-> Regular Tony Hawk) in BootModeMenu and StartMenu.
+  {
+    const auto modes = thps::build_mode_list({"ghosts", "paint"});
+    thps::BootModeMenu bm;
+    bm.configure(modes, {"skware", "skschl"}, "skware", "ghosts", {}, false);
+    check(bm.selected_mode_id() == "ghosts", "boot menu selects ghosts");
+    check(!bm.selected_ghost_regular_model(), "ghost model defaults to translucent");
+    check(contains_substr(bm.render_lines(), "GHOST MODEL: < TRANSLUCENT >"), "boot menu shows translucent ghost model");
+    bm.on_key(MenuKey::CycleAltNext);
+    check(bm.selected_ghost_regular_model(), "CycleAltNext swaps to regular Tony Hawk model");
+    check(contains_substr(bm.render_lines(), "GHOST MODEL: < TONY HAWK >"), "boot menu shows Tony Hawk ghost model");
+    thps::BootAction ba = bm.on_key(MenuKey::Confirm);
+    check(ba.kind == thps::BootActionKind::Start && ba.ghost_regular_model, "BootAction carries ghost_regular_model");
+
+    StartMenu sm;
+    sm.configure({"skware", "skschl"}, "skware", modes, "ghosts", true);
+    sm.set_ghost_regular_model(false);
+    sm.open();
+    // Main items in ghosts mode: Resume(0), Restart(1), LevelSelect(2), GhostModel(3), ModeSelect(4)...
+    sm.on_key(MenuKey::Down);
+    sm.on_key(MenuKey::Down);
+    sm.on_key(MenuKey::Down);
+    check(contains_substr(sm.render_lines(false, 0.0), "> GHOST MODEL: < TRANSLUCENT >"), "pause menu highlights ghost model row");
+    MenuAction a1 = sm.on_key(MenuKey::Confirm);
+    check(a1.kind == MenuActionKind::ToggleGhostModel, "Confirm on GhostModel emits ToggleGhostModel");
+    MenuAction a2 = sm.on_key(MenuKey::Right);
+    check(a2.kind == MenuActionKind::ToggleGhostModel, "Right on GhostModel emits ToggleGhostModel");
+    sm.set_ghost_regular_model(true);
+    check(contains_substr(sm.render_lines(false, 0.0), "> GHOST MODEL: < TONY HAWK >"), "pause menu reflects Tony Hawk model");
+  }
+
   if (failures > 0) {
     std::fprintf(stderr, "start_menu_headless: %d failure(s)\n", failures);
     return 1;

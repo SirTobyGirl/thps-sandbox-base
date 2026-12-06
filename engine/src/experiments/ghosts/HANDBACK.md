@@ -14,9 +14,10 @@ All code and tests live strictly inside `engine/src/experiments/ghosts/` with **
   - 10-colour cycling translucent wave palette (Cyan, Magenta, Lime, Orange, Gold, Violet, Coral, Aqua, Pink, Mint).
   - Converts recorded PS1 fixed-point coordinates (`Q20.12`, `+Y down`) to Y-up world coordinates and `body_matrix_of(up, front)` orientation.
   - Formats top-right HUD lines: `Ghosts: N` (unlimited mode) and `Next Ghost: XX.Xs`.
-- **GLES 3.0 translucent fresnel renderer** (`ghost_shaders.h`, `ghost_render.h`, `ghost_render.cpp`):
-  - Strict `#version 300 es` vertex/fragment shader pair with Fresnel silhouette glow and alpha blending (`GL_SRC_ALPHA`, `GL_ONE_MINUS_SRC_ALPHA`, `GL_DEPTH_TEST` on, `glDepthMask(GL_FALSE)`).
-  - Automatically loads and skins the real animated skater `Character` mesh from `ctx.package` when available (falling back seamlessly to a stylized translucent skater+board proxy mesh when no `.psx` skater model is present).
+- **GLES 3.0 translucent fresnel & solid Tony Hawk renderer** (`ghost_shaders.h`, `ghost_render.h`, `ghost_render.cpp`):
+  - Strict `#version 300 es` vertex/fragment shader pairs: translucent Fresnel glow (`kGhostVert`/`kGhostFrag`) **and** solid textured regular Tony Hawk (`kGhostSolidVert`/`kGhostSolidFrag`, matching PS1 character shading and texture cutout).
+  - Automatically loads and skins the real animated skater `Character` mesh & textures from `ctx.package` when available (falling back seamlessly to a stylized skater+board proxy mesh when no `.psx` skater model is present).
+  - Live menu toggle (`GHOST MODEL: < TRANSLUCENT / TONY HAWK >`) in both the Start/Pause Menu (in Ghosts mode) and Boot Game Mode Selector (`Q`/`E` or `L1`/`R1`), plus `--ghost-model regular|translucent`.
 - **Experiment hook** (`ghosts_experiment.cpp`):
   - Single `GhostsExperiment` hook registered with `THPS_REGISTER_EXPERIMENT` (`name() == "ghosts"`).
   - Records inside `fixed_tick`, binds `R` (keyboard rising edge + `SkateSession::respawn()` `sim_clock` reset) to clear ghosts and restart the timer, updates HUD lines in `render_overlay`, and renders via `Renderer::set_post_scene`.

@@ -33,6 +33,7 @@ class GhostsExperiment : public thps::experiments::ExperimentHook {
     if (!c.session) return true;  // free-fly viewer mode has no skater
     if (c.renderer) {
       if (!renderer_.init(c.package, err)) return false;
+      renderer_.set_visual_mode(c.ghost_regular_model ? GhostVisualMode::RegularSkater : GhostVisualMode::Translucent);
       host_renderer_ = c.renderer;
       host_renderer_->set_post_scene([this](const thps::Mat4& vp) { renderer_.draw(poses_, vp, cam_pos_); });
     }
@@ -97,6 +98,7 @@ class GhostsExperiment : public thps::experiments::ExperimentHook {
 
   void render_overlay(const thps::experiments::Context& c, std::vector<std::string>& lines) override {
     if (!c.session) return;
+    renderer_.set_visual_mode(c.ghost_regular_model ? GhostVisualMode::RegularSkater : GhostVisualMode::Translucent);
     if (c.replay_active) {
       poses_.clear();
       if (c.replay_ghosts) {
@@ -132,6 +134,9 @@ class GhostsExperiment : public thps::experiments::ExperimentHook {
     } else {
       cam_pos_ = c.session->camera_view().pos;
       for (std::string& line : sim_.hud_lines()) lines.push_back(std::move(line));
+    }
+    if (c.ghost_regular_model) {
+      lines.push_back("MODEL: TONY HAWK");
     }
   }
 

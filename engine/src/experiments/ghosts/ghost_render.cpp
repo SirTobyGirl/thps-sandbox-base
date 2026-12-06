@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "experiments/ghosts/ghost_shaders.h"
+#include "physics/skater.h"
 #include "renderer.h"
 #include "scene.h"
 
@@ -183,6 +184,36 @@ void GhostRenderer::try_load_character(const Package& pkg) {
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size_bytes()), indices.data(), GL_STATIC_DRAW);
   glBindVertexArray(0);
 
+  // Second VAO sharing char_vbo_/char_ibo_ with pos + uv + rgba for regular solid textured Tony Hawk rendering.
+  glGenVertexArrays(1, &solid_vao_);
+  glBindVertexArray(solid_vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ThpsVertex), reinterpret_cast<void*>(offsetof(ThpsVertex, pos)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(ThpsVertex), reinterpret_cast<void*>(offsetof(ThpsVertex, uv)));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(ThpsVertex), reinterpret_cast<void*>(offsetof(ThpsVertex, rgba)));
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, char_ibo_);
+  glBindVertexArray(0);
+
+  // Upload character textures & batches so RegularSkater mode renders the authentic textured PS1 skater.
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  const Scene& mesh = loaded->mesh();
+  char_textures_.reserve(mesh.info().texture_count);
+  for (uint32_t i = 0; i < mesh.info().texture_count; ++i) {
+    ThpsTextureView tv{};
+    GLuint t = 0;
+    if (mesh.texture(i, &tv) && tv.width > 0 && tv.height > 0 && tv.rgba != nullptr) {
+      glGenTextures(1, &t);
+      glBindTexture(GL_TEXTURE_2D, t);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(tv.width), static_cast<GLsizei>(tv.height), 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, tv.rgba);
+    }
+    char_textures_.push_back(t);
+  }
+  char_batches_.assign(mesh.batches().begin(), mesh.batches().end());
+
   char_vertex_count_ = verts.size();
   char_index_count_ = static_cast<GLsizei>(indices.size());
   char_ = std::move(loaded);
@@ -192,11 +223,33 @@ bool GhostRenderer::init(const Package* pkg, std::string* err) {
   release();
   program_ = build_program(kGhostVert, kGhostFrag, err);
   if (!program_) return false;
+  solid_program_ = build_program(kGhostSolidVert, kGhostSolidFrag, err);
+  if (!solid_program_) {
+    release();
+    return false;
+  }
 
   u_view_proj_ = glGetUniformLocation(program_, "u_view_proj");
   u_model_ = glGetUniformLocation(program_, "u_model");
   u_cam_pos_ = glGetUniformLocation(program_, "u_cam_pos");
   u_tint_ = glGetUniformLocation(program_, "u_tint");
+
+  u_solid_vp_ = glGetUniformLocation(solid_program_, "u_view_proj");
+  u_solid_tex_ = glGetUniformLocation(solid_program_, "u_tex");
+  u_solid_textured_ = glGetUniformLocation(solid_program_, "u_textured");
+
+  GLuint smps[2] = {0, 0};
+  glGenSamplers(2, smps);
+  sampler_clamp_ = smps[0];
+  sampler_repeat_ = smps[1];
+  for (GLuint s : smps) {
+    glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
+  glSamplerParameteri(sampler_clamp_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glSamplerParameteri(sampler_clamp_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glSamplerParameteri(sampler_repeat_, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glSamplerParameteri(sampler_repeat_, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
   build_proxy_mesh();
   if (pkg) try_load_character(*pkg);
@@ -210,10 +263,56 @@ void GhostRenderer::draw(const std::vector<GhostPose>& poses, const Mat4& view_p
 
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
-  glDepthMask(GL_FALSE);
-  glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glDisable(GL_CULL_FACE);
+
+  if (visual_mode_ == GhostVisualMode::RegularSkater && char_ && solid_vao_ && !char_batches_.empty()) {
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glUseProgram(solid_program_);
+    glUniformMatrix4fv(u_solid_vp_, 1, GL_FALSE, view_proj.m);
+    glUniform1i(u_solid_tex_, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(solid_vao_);
+
+    for (const GhostPose& pose : poses) {
+      if (!char_->set_animation(pose.anim_id)) {
+        char_->set_animation(0);
+      }
+      const bool hide_board = (pose.state == phys::kWalking);
+      const auto& skinned = pose.has_body_mat
+                                ? char_->skin_oriented(pose.anim_frame_idx, pose.pos, pose.body_mat, 1.0f, pose.flip_rad, hide_board)
+                                : char_->skin(pose.anim_frame_idx, pose.pos, pose.yaw, 1.0f, pose.flip_rad, hide_board);
+      if (skinned.size() != char_vertex_count_) continue;
+      glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+      glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(skinned.size() * sizeof(ThpsVertex)), skinned.data());
+
+      for (const ThpsBatch& b : char_batches_) {
+        const bool textured = (b.texture >= 0 && static_cast<size_t>(b.texture) < char_textures_.size() &&
+                               char_textures_[static_cast<size_t>(b.texture)] != 0);
+        glUniform1i(u_solid_textured_, textured ? 1 : 0);
+        if (textured) {
+          glBindTexture(GL_TEXTURE_2D, char_textures_[static_cast<size_t>(b.texture)]);
+          glBindSampler(0, b.tiling ? sampler_repeat_ : sampler_clamp_);
+        }
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(b.index_count), GL_UNSIGNED_INT,
+                       reinterpret_cast<void*>(static_cast<uintptr_t>(b.first_index) * sizeof(uint32_t)));
+      }
+    }
+
+    glBindSampler(0, 0);
+    glBindVertexArray(0);
+    glUseProgram(0);
+    return;
+  }
+
+  const bool solid_proxy = (visual_mode_ == GhostVisualMode::RegularSkater);
+  glDepthMask(solid_proxy ? GL_TRUE : GL_FALSE);
+  if (solid_proxy) {
+    glDisable(GL_BLEND);
+  } else {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  }
 
   glUseProgram(program_);
   glUniformMatrix4fv(u_view_proj_, 1, GL_FALSE, view_proj.m);
@@ -221,15 +320,20 @@ void GhostRenderer::draw(const std::vector<GhostPose>& poses, const Mat4& view_p
 
   const Mat4 identity{};
   for (const GhostPose& pose : poses) {
-    glUniform4f(u_tint_, pose.tint[0], pose.tint[1], pose.tint[2], pose.alpha);
+    if (solid_proxy) {
+      glUniform4f(u_tint_, 0.85f, 0.86f, 0.90f, 1.0f);
+    } else {
+      glUniform4f(u_tint_, pose.tint[0], pose.tint[1], pose.tint[2], pose.alpha);
+    }
 
     if (char_ && char_vao_) {
       if (!char_->set_animation(pose.anim_id)) {
         char_->set_animation(0);
       }
+      const bool hide_board = (pose.state == phys::kWalking);
       const auto& skinned = pose.has_body_mat
-                                ? char_->skin_oriented(pose.anim_frame_idx, pose.pos, pose.body_mat, 1.0f, pose.flip_rad)
-                                : char_->skin(pose.anim_frame_idx, pose.pos, pose.yaw, 1.0f, pose.flip_rad);
+                                ? char_->skin_oriented(pose.anim_frame_idx, pose.pos, pose.body_mat, 1.0f, pose.flip_rad, hide_board)
+                                : char_->skin(pose.anim_frame_idx, pose.pos, pose.yaw, 1.0f, pose.flip_rad, hide_board);
       if (skinned.size() == char_vertex_count_) {
         glUniformMatrix4fv(u_model_, 1, GL_FALSE, identity.m);
         glBindVertexArray(char_vao_);
@@ -256,10 +360,16 @@ void GhostRenderer::draw(const std::vector<GhostPose>& poses, const Mat4& view_p
 }
 
 void GhostRenderer::release() {
+  if (!char_textures_.empty()) {
+    glDeleteTextures(static_cast<GLsizei>(char_textures_.size()), char_textures_.data());
+    char_textures_.clear();
+  }
+  char_batches_.clear();
+  if (solid_vao_) glDeleteVertexArrays(1, &solid_vao_);
   if (char_ibo_) glDeleteBuffers(1, &char_ibo_);
   if (char_vbo_) glDeleteBuffers(1, &char_vbo_);
   if (char_vao_) glDeleteVertexArrays(1, &char_vao_);
-  char_ibo_ = char_vbo_ = char_vao_ = 0;
+  solid_vao_ = char_ibo_ = char_vbo_ = char_vao_ = 0;
   char_index_count_ = 0;
   char_vertex_count_ = 0;
   char_.reset();
@@ -269,6 +379,14 @@ void GhostRenderer::release() {
   if (proxy_vao_) glDeleteVertexArrays(1, &proxy_vao_);
   proxy_ibo_ = proxy_vbo_ = proxy_vao_ = 0;
   proxy_index_count_ = 0;
+
+  if (sampler_clamp_) glDeleteSamplers(1, &sampler_clamp_);
+  if (sampler_repeat_) glDeleteSamplers(1, &sampler_repeat_);
+  sampler_clamp_ = sampler_repeat_ = 0;
+
+  if (solid_program_) glDeleteProgram(solid_program_);
+  solid_program_ = 0;
+  u_solid_vp_ = u_solid_tex_ = u_solid_textured_ = -1;
 
   if (program_) glDeleteProgram(program_);
   program_ = 0;

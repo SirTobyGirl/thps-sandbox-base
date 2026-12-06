@@ -59,11 +59,12 @@ std::vector<ModeEntry> build_mode_list(const std::vector<std::string>& registere
 
 void BootModeMenu::configure(std::vector<ModeEntry> modes, std::vector<std::string> levels,
                              std::string initial_level, std::string initial_mode,
-                             std::string initial_portal_dest) {
+                             std::string initial_portal_dest, bool initial_ghost_regular) {
   modes_ = std::move(modes);
   if (modes_.empty()) modes_.push_back({"none", "CLASSIC", "FREE SKATE"});
   levels_ = std::move(levels);
   fallback_level_ = std::move(initial_level);
+  ghost_regular_model_ = initial_ghost_regular;
 
   mode_cursor_ = 0;
   const std::string want_mode = to_lower(initial_mode);
@@ -151,22 +152,26 @@ BootAction BootModeMenu::on_key(MenuKey key) {
       }
       return {};
     case MenuKey::CycleAltPrev:
-      if (levels_.size() > 1) {
+      if (selected_mode_id() == "ghosts") {
+        ghost_regular_model_ = !ghost_regular_model_;
+      } else if (levels_.size() > 1) {
         portal_dest_cursor_ = (portal_dest_cursor_ + levels_.size() - 1) % levels_.size();
         ensure_distinct_portal_dest(-1);
       }
       return {};
     case MenuKey::CycleAltNext:
-      if (levels_.size() > 1) {
+      if (selected_mode_id() == "ghosts") {
+        ghost_regular_model_ = !ghost_regular_model_;
+      } else if (levels_.size() > 1) {
         portal_dest_cursor_ = (portal_dest_cursor_ + 1) % levels_.size();
         ensure_distinct_portal_dest(1);
       }
       return {};
     case MenuKey::Confirm:
     case MenuKey::Toggle:
-      return {BootActionKind::Start, selected_mode_id(), selected_level(), selected_portal_dest()};
+      return {BootActionKind::Start, selected_mode_id(), selected_level(), selected_portal_dest(), ghost_regular_model_};
     case MenuKey::Back:
-      return {BootActionKind::Quit, {}, {}, {}};
+      return {BootActionKind::Quit, {}, {}, {}, false};
   }
   return {};
 }
@@ -196,6 +201,10 @@ std::vector<std::string> BootModeMenu::render_lines() const {
   const bool portal_selected = (selected_mode_id() == "portal");
   if (portal_selected && levels_.size() > 1) {
     out.push_back("PORTAL LINK: < " + to_upper(selected_portal_dest()) + " >  (Q/E OR L1/R1)");
+  }
+  if (selected_mode_id() == "ghosts") {
+    out.push_back(std::string("GHOST MODEL: < ") + (ghost_regular_model_ ? "TONY HAWK" : "TRANSLUCENT") +
+                  " >  (Q/E OR L1/R1)");
   }
   out.push_back("");
   if (levels_.size() > 1) {
@@ -257,6 +266,7 @@ std::vector<StartMenu::MainItem> StartMenu::main_items() const {
   if (has_restart_) items.push_back(MainItem::Restart);
   if (!levels_.empty()) items.push_back(MainItem::LevelSelect);
   if (current_mode_ == "portal" && levels_.size() > 1) items.push_back(MainItem::PortalDest);
+  if (current_mode_ == "ghosts") items.push_back(MainItem::GhostModel);
   if (!modes_.empty()) items.push_back(MainItem::ModeSelect);
   if (has_restart_) items.push_back(MainItem::Options);  // 2P split screen & controller routing in skate mode
   items.push_back(MainItem::Record);
@@ -352,6 +362,8 @@ MenuAction StartMenu::on_key(MenuKey key) {
             screen_ = Screen::PortalDestSelect;
             sync_portal_dest_cursor();
             return {};
+          case MainItem::GhostModel:
+            return {MenuActionKind::ToggleGhostModel, {}, {}};
           case MainItem::ModeSelect:
             screen_ = Screen::ModeSelect;
             sync_mode_cursor();
@@ -372,6 +384,10 @@ MenuAction StartMenu::on_key(MenuKey key) {
         return {};
       case MenuKey::Left:
       case MenuKey::Right:
+        if (items[main_cursor_] == MainItem::GhostModel) {
+          return {MenuActionKind::ToggleGhostModel, {}, {}};
+        }
+        return {};
       case MenuKey::CycleAltPrev:
       case MenuKey::CycleAltNext:
       case MenuKey::Toggle:
@@ -554,6 +570,9 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
           break;
         case MainItem::PortalDest:
           out.push_back(pfx + "PORTAL LINK (" + (portal_dest_.empty() ? "NONE" : to_upper(portal_dest_)) + ")");
+          break;
+        case MainItem::GhostModel:
+          out.push_back(pfx + std::string("GHOST MODEL: < ") + (ghost_regular_model_ ? "TONY HAWK" : "TRANSLUCENT") + " >");
           break;
         case MainItem::ModeSelect:
           out.push_back(pfx + "GAME MODE (" + current_mode_label() + ")");

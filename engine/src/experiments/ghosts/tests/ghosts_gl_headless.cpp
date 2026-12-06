@@ -23,14 +23,17 @@ int main() {
   using namespace thps::experiments::ghosts;
 
   const GLuint prog = thps::build_program(kGhostVert, kGhostFrag, &err);
+  std::string solid_err;
+  const GLuint solid_prog = thps::build_program(kGhostSolidVert, kGhostSolidFrag, &solid_err);
   bool strict = true;
-  for (const char* src : {kGhostVert, kGhostFrag}) {
+  for (const char* src : {kGhostVert, kGhostFrag, kGhostSolidVert, kGhostSolidFrag}) {
     const std::string s(src);
     if (s.find("#version 300 es") != 0) strict = false;
     if (s.find("gl_ClipDistance") != std::string::npos) strict = false;
     if (s.find("gl_FragData") != std::string::npos) strict = false;
   }
   if (prog) glDeleteProgram(prog);
+  if (solid_prog) glDeleteProgram(solid_prog);
 
   bool draw_ok = false;
   size_t lit_pixels = 0;
@@ -70,7 +73,19 @@ int main() {
       for (size_t i = 0; i + 3 < px.size(); i += 4) {
         if (px[i] > 4 || px[i + 1] > 4 || px[i + 2] > 4) ++lit_pixels;
       }
-      draw_ok = (gl_err == GL_NO_ERROR) && (lit_pixels > 20);
+
+      // Also verify solid RegularSkater mode renders cleanly with zero GL errors.
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      gr.set_visual_mode(GhostVisualMode::RegularSkater);
+      gr.draw({p0, p1}, proj * view, cam_pos);
+      const GLenum gl_err_solid = glGetError();
+      size_t solid_pixels = 0;
+      const std::vector<uint8_t> spx = target.read_rgba_top_first();
+      for (size_t i = 0; i + 3 < spx.size(); i += 4) {
+        if (spx[i] > 4 || spx[i + 1] > 4 || spx[i + 2] > 4) ++solid_pixels;
+      }
+      if (gl_err == GL_NO_ERROR) gl_err = gl_err_solid;
+      draw_ok = (gl_err == GL_NO_ERROR) && (lit_pixels > 20) && (solid_pixels > 20);
       target.destroy();
       gr.release();
     } else {
@@ -80,8 +95,8 @@ int main() {
 
   win.destroy();
 
-  if (!prog) {
-    std::fprintf(stderr, "ghost shader compile/link error: %s\n", err.c_str());
+  if (!prog || !solid_prog) {
+    std::fprintf(stderr, "ghost shader compile/link error: %s / %s\n", err.c_str(), solid_err.c_str());
     return 1;
   }
   if (!strict || !draw_ok) {

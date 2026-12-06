@@ -59,4 +59,51 @@ void main() {
 }
 )GLSL";
 
+inline constexpr const char* kGhostSolidVert = R"GLSL(#version 300 es
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+
+uniform mat4 u_view_proj;
+
+out vec2 v_uv;
+out vec4 v_color;
+
+void main() {
+    v_uv = a_uv;
+    v_color = a_color;
+    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+}
+)GLSL";
+
+inline constexpr const char* kGhostSolidFrag = R"GLSL(#version 300 es
+precision highp float;
+precision highp int;
+
+uniform sampler2D u_tex;
+uniform int u_textured;
+
+in vec2 v_uv;
+in vec4 v_color;
+
+out vec4 o_color;
+
+void main() {
+    vec3 rgb;
+    if (u_textured != 0) {
+        vec4 t = texture(u_tex, v_uv);
+        if (t.a < 0.25) {
+            discard;
+        }
+        rgb = clamp(t.rgb * v_color.rgb * (255.0 / 128.0), 0.0, 1.0);
+    } else {
+        rgb = v_color.rgb;
+    }
+    o_color = vec4(rgb, 1.0);
+}
+)GLSL";
+
 }  // namespace thps::experiments::ghosts

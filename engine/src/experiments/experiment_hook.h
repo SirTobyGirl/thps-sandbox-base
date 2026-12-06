@@ -93,6 +93,7 @@ struct Context {
   mutable std::function<void(int player_idx, ThpsVertex* verts, size_t count)> transform_character;
   // Video Replay bridge: ghost poses recorded each tick & injected back during replay playback.
   mutable std::vector<GhostSnapshot> ghost_snapshots;
+  bool ghost_regular_model = false;   // Ghosts mode: draw solid textured Tony Hawk instead of translucent ghost
   bool replay_active = false;
   const std::vector<GhostSnapshot>* replay_ghosts = nullptr;
   Vec3 replay_cam_pos{0.0f, 0.0f, 0.0f};
