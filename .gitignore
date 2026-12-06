@@ -19,6 +19,11 @@ target/
 dist/
 release/
 out/
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/local.properties
+*.apk
 *.o
 *.a
 *.log

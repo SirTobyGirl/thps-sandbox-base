@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application'
+}
+
+def sdl3SourceDir = project.findProperty('sdl3SourceDir') ?: System.getenv('THPS_SDL3_SOURCE_DIR') ?: ''
+def thpsFfiLib = project.findProperty('thpsFfiLib') ?: System.getenv('THPS_PREBUILT_FFI_LIB') ?: ''
+
+android {
+    namespace 'com.thpssandbox'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.thpssandbox'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '0.2.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared',
+                          '-DTHPS_BUILD_TESTS=OFF',
+                          "-DTHPS_SDL3_SOURCE_DIR=${sdl3SourceDir}",
+                          "-DTHPS_PREBUILT_FFI_LIB=${thpsFfiLib}"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            if (sdl3SourceDir) {
+                java.srcDirs += "${sdl3SourceDir}/android-project/app/src/main/java"
+            }
+        }
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('ANDROID_KEYSTORE_PATH')
+            if (ks && file(ks).exists()) {
+                storeFile file(ks)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: ''
+                keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: ''
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: ''
+            } else {
+                // Fall back to Android's debug signing so CI builds are directly installable on devices.
+                initWith signingConfigs.debug
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
