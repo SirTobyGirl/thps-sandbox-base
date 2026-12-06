@@ -1,6 +1,7 @@
 // Tonyverse simulation logic (clean-room, deterministic, zero GL/SDL dependency):
 // - Horizontal Y-mirror plane `Y_flip` suspending an upside-down copy of the level overhead.
-// - Reduced airborne gravity + takeoff pop boost so skaters can jump high enough to cross `Y_flip`.
+// - Default THPS gravity everywhere, with boosted launch/jump height off ramps so moderate-speed
+//   ramp airs cleanly reach `Y_flip` and flip into the upside-down mirrored world above.
 // - Crossing `Y_flip` flips gravity, pushes the skater cleanly into the mirrored world above,
 //   and triggers a smooth 180-degree barrel roll for both the skater model and chase camera.
 #pragma once
@@ -20,22 +21,26 @@
 namespace thps::tonyverse {
 
 constexpr float kPi = 3.14159265358979323846f;
-// Low-gravity tuning (PS1 Q20.12 units, +Y down; normal air gravity adds +13000/tick at 30 Hz).
-constexpr int32_t kLowGravLiftQ12 = 7600;    // reduces effective gravity to ~41% of normal (stays grounded, huge moon jumps)
-constexpr int32_t kFlipPushQ12 = 8 * 4096;   // crisp gravity pull pushing the skater into the upper/lower world
-constexpr int kFlipCooldownTicks = 18;       // 0.6 s re-flip lockout
-constexpr int kRollDurationTicks = 16;       // ~0.53 s smooth 180-degree camera & skater roll
-constexpr float kDefaultFlipHeight = 290.0f; // default height above spawn when outdoors
-constexpr float kMinFlipHeight = 200.0f;     // minimum clearance above spawn
-constexpr float kMaxFlipHeight = 360.0f;     // maximum clearance above spawn so flat/ramp jumps can reach it
-constexpr float kRoofClearance = 60.0f;      // stay safely below indoor roofs so the skater never bonks before flipping
+// Default THPS gravity everywhere; ramp takeoffs get an upward launch boost to reach `Y_flip` at moderate speed.
+constexpr int16_t kRampSlopeNormalMaxY = 3950;  // Q4.12: -poly_normal.y < 3950 (~15+ deg slope) counts as a ramp
+constexpr int kRampGraceTicks = 8;              // grace window right after riding a ramp/vert lip
+constexpr int32_t kRampMinSpeedQ12 = 10 * 4096; // minimum moderate approach speed to engage full ramp launch boost
+constexpr int32_t kRampMaxUpQ12 = 68 * 4096;    // cap launch speed so ramp transfers feel crisp and controllable
+constexpr int32_t kFlipPushQ12 = 8 * 4096;      // crisp gravity pull pushing the skater into the upper/lower world
+constexpr int kFlipCooldownTicks = 18;          // 0.6 s re-flip lockout
+constexpr int kRollDurationTicks = 16;          // ~0.53 s smooth 180-degree camera & skater roll
+constexpr float kDefaultFlipHeight = 290.0f;    // default height above spawn when outdoors
+constexpr float kMinFlipHeight = 200.0f;        // minimum clearance above spawn
+constexpr float kMaxFlipHeight = 360.0f;        // maximum clearance above spawn so moderate ramp airs reach it
+constexpr float kRoofClearance = 60.0f;         // stay safely below indoor roofs so the skater never bonks before flipping
 
 struct PlayerVerseState {
   bool inverted = false;     // false = bottom normal world, true = top upside-down mirrored world
   int flip_cooldown = 0;     // ticks remaining before another gravity flip is allowed
   int roll_ticks = 0;        // counts down kRollDurationTicks -> 0 during smooth 180-degree roll
   int flips = 0;             // total gravity flips performed
-  bool was_air = false;      // tracks ground -> air takeoff for low-gravity ollie pop boost
+  bool was_air = false;      // tracks ground/vert -> air takeoff for ramp launch boost
+  int ramp_grace_ticks = 0;  // >0 while riding or just leaving a ramp/vert transition
   float roll_sign = 1.0f;    // roll direction (+1 / -1)
 };
 
@@ -163,7 +168,8 @@ inline void transform_skater_vertices(std::span<ThpsVertex> verts, Vec3 local_po
   }
 }
 
-// Applies low gravity, takeoff jump boost, smooth roll countdown, and checks the invisible gravity-flip plane.
+// Keeps default THPS gravity, boosts ramp launch / jump height on takeoff from ramps/vert,
+// steps smooth roll countdown, and checks the invisible gravity-flip plane.
 // Returns true on the exact tick a gravity flip occurs.
 inline bool step_player_gravity(PlayerVerseState& st, phys::SkaterState& s, float flip_y,
                                 phys::Camera* cam = nullptr) {
@@ -171,13 +177,27 @@ inline bool step_player_gravity(PlayerVerseState& st, phys::SkaterState& s, floa
   if (st.roll_ticks > 0) --st.roll_ticks;
 
   const bool is_air = (s.state == phys::kInAir || s.state == phys::kInAirVertLock);
-  if (is_air && !s.bailing) {
-    // Extra ollie pop on the takeoff frame so players can easily clear the flip plane from flat or ramps.
-    if (!st.was_air && s.vel.y < -14 * 4096) {
-      s.vel.y = (s.vel.y * 145) / 100;
+  const bool on_ramp_now =
+      ((s.state == phys::kGround || s.state == phys::kOnInvisible) &&
+       ((-s.poly_normal.y < kRampSlopeNormalMaxY) || s.on_vert_face || s.state == phys::kOnInvisible)) ||
+      (s.state == phys::kInAirVertLock);
+  if (on_ramp_now) {
+    st.ramp_grace_ticks = kRampGraceTicks;
+  } else if (st.ramp_grace_ticks > 0) {
+    --st.ramp_grace_ticks;
+  }
+
+  // Boost upward launch speed ONLY when launching off a ramp / vert face (gravity itself stays 100% default).
+  if (is_air && !st.was_air && !s.bailing && st.ramp_grace_ticks > 0) {
+    const int32_t spd = phys::vec_speed(s.vel);
+    const int32_t up_spd = std::max<int32_t>(0, -s.vel.y);
+    if (up_spd > 4 * 4096 || spd >= kRampMinSpeedQ12) {
+      const int32_t ramp_target = 44 * 4096 + std::min<int32_t>(22 * 4096, (spd * 55) / 100);
+      const int32_t boosted = std::max<int32_t>((up_spd * 185) / 100, ramp_target);
+      s.vel.y = -std::min<int32_t>(boosted, kRampMaxUpQ12);
+      s.prev_vel.y = s.vel.y;
     }
-    // Reduced airborne gravity (PS1 +Y down: subtracting from vel.y counters downward pull).
-    s.vel.y -= kLowGravLiftQ12;
+    st.ramp_grace_ticks = 0;
   }
   st.was_air = is_air;
 

@@ -4,7 +4,7 @@ Read [AGENTS.md](AGENTS.md) first: all rules there are non-negotiable (strict GL
 
 ## Current Working Tree State (Ready to Commit & Release)
 
-All local changes are verified on Linux (`./scripts/verify_slice.sh` → **29/29 tests passed**, `=== slice verified ===`; `cargo clippy -p thps-launcher --all-targets -- -D warnings` → **0 warnings**).
+All local changes are verified on Linux (`./scripts/verify_slice.sh` → **32/32 tests passed**, `=== slice verified ===`; `cargo clippy -p thps-launcher --all-targets -- -D warnings` → **0 warnings**).
 
 ### 1. User-Approved Core Engine & Launcher Changes
 Per `AGENTS.md` Rule 1, all core edits below were explicitly requested and approved by the user — commit them with the reason in the commit message:
@@ -27,7 +27,8 @@ Per `AGENTS.md` Rule 1, all core edits below were explicitly requested and appro
 - **`paint/` (THPS-Paint):** Persistent spatial-cell fluid painting + combo-scaled flow + **10 Paint Can collectables** (`paint_cans.h`: 3x giant spinning spray cans inside counter-rotating 3D open-frame boxes hovering at `y + 82`, 216-glob 3x omni-directional paint explosion + splash ring on hit, immediate replacement spawn, oldest uncollected can relocated every 30s / 900 ticks) + 2P support.
 - **`powerwash/` (THPS-Powerwash):** Reverse of Paint — coats opaque level geometry in a wet brown-and-grey liquid grime shader (`#version 300 es`), riding + pressurized water jets clean surfaces (`% CLEAN` HUD, `P`/`O`/`[`/`]`, combo-scaled PSI) + 2P support.
 - **`ghosts/` (THPS-Ghosts):** 30-second looping Fresnel-tinted clones + 2P support.
-- **`tonyverse/` (THPS-Tonyverse):** Free skate with an upside-down horizontally mirrored copy of the level suspended overhead, an invisible gravity-flip plane between both worlds, low-gravity jumps (~41% gravity + takeoff pop boost), and smooth 180° skater & chase-camera rotation when flipping between the normal and upside-down mirrored worlds (1P & 2P).
+- **`tonyverse/` (THPS-Tonyverse):** Free skate with an upside-down horizontally mirrored copy of the level suspended overhead, an invisible gravity-flip plane between both worlds, default THPS gravity with boosted ramp launch height so moderate-speed ramp launches reach the flip plane, and smooth 180° skater & chase-camera rotation when flipping between the normal and upside-down mirrored worlds (1P & 2P).
+- **`figure8/` (Planet Figure-8):** Experimental gravity-bending square-edged Figure-8 skate planet built at runtime using textures extracted from the loaded Warehouse scene (`Renderer::upload_custom_level`). Starts on traditional flat ground, curls smoothly into a vertical wall (jumping pulls straight into the wall), and wraps up and over the top onto the backside and underside of the map with 3 continuous planetary grind rails (1P & 2P).
 - **`portal/` (THPS + Portals):** P1 Blue/Orange (`F`/`L2`, `G`/`R2`) + **P2 independent Cyan/Magenta (`L2`, `R2`) portal sets** (both players can jump through each other's portals), **freestanding Purple spawn level-link portal** to a preloaded destination level in memory (live 3D viewport + instant seamless cross-level skating carrying momentum/combo/camera; changeable from Boot menu via `Q`/`E`/`L1`/`R1` or Pause menu `PORTAL LINK`, with a `PLEASE WAIT` preloading screen), character rendering inside portals (`RenderSettings::include_characters`), recursive portal-in-portal viewports (`PortalRenderer::kMaxDepth = 3`), and **Portal-mode Chell character model & 256×256 procedural PS1 texture atlas** (`portal_character.{h,cpp}`).
 
 ## Release Upload Checklist for Claude

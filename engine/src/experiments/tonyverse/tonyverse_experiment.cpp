@@ -59,7 +59,7 @@ class TonyverseExperiment : public thps::experiments::ExperimentHook {
       renderer_->draw(view_proj * mirror_matrix_y(flip_y_), ms);
     });
 
-    std::printf("tonyverse: mirrored gravity plane at y=%.0f (spawn y=%.0f, +%.0f clearance, low-grav ON)\n",
+    std::printf("tonyverse: mirrored gravity plane at y=%.0f (spawn y=%.0f, +%.0f clearance, default grav + ramp boost)\n",
                 flip_y_, spawn_pos_.y, flip_y_ - spawn_pos_.y);
     return true;
   }
@@ -139,9 +139,9 @@ class TonyverseExperiment : public thps::experiments::ExperimentHook {
     }
 
     const int alt_to_flip = std::max(0, static_cast<int>(std::lround(flip_y_ - sess->position().y)));
-    lines.push_back("TONYVERSE | LOW GRAV");
+    lines.push_back("TONYVERSE | RAMP LAUNCH FLIP");
     lines.push_back(std::string("WORLD: ") + (ps.inverted ? "UPSIDE-DOWN" : "NORMAL") + " | FLIPS " + std::to_string(ps.flips));
-    lines.push_back("JUMP +" + std::to_string(alt_to_flip) + " TO FLIP GRAVITY");
+    lines.push_back("HIT A RAMP (+ " + std::to_string(alt_to_flip) + " TO FLIP)");
   }
 
   void shutdown() override {

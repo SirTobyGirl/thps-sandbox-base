@@ -102,19 +102,35 @@ void test_gravity_flip_and_camera_roll() {
   phys::Camera cam{};
   const float flip_y = 400.0f;
 
-  // Start on ground -> jump upward.
+  // Flat ground ollie keeps 100% default THPS velocity & gravity (no boost, no air lift).
   sk.state = phys::kGround;
+  sk.poly_normal = {0, -4096, 0};
   sk.pos = {0, -100 * 4096, 0};
   CHECK(!step_player_gravity(st, sk, flip_y, &cam));
   CHECK(!st.inverted);
 
-  // Takeoff into air with upward velocity (-30 u/t in PS1 +Y-down space).
   sk.state = phys::kInAir;
-  sk.vel = {0, -30 * 4096, 0};
+  sk.vel = {0, -25 * 4096, 0};
+  CHECK(!step_player_gravity(st, sk, flip_y, &cam));
+  CHECK(sk.vel.y == -25 * 4096);  // unchanged on flat-ground jump!
+
+  // Now ride a sloped ramp (~35 deg) at moderate speed and launch -> boosted ramp air!
+  sk.state = phys::kGround;
+  sk.poly_normal = {0, -3350, -2350};
+  sk.vel = {0, 0, 26 * 4096};
+  CHECK(!step_player_gravity(st, sk, flip_y, &cam));
+  CHECK(st.ramp_grace_ticks == kRampGraceTicks);
+
+  sk.state = phys::kInAir;
+  sk.vel = {0, -22 * 4096, 26 * 4096};
   const int32_t v_before = sk.vel.y;
   CHECK(!step_player_gravity(st, sk, flip_y, &cam));
-  // Takeoff boost + low-gravity lift makes upward velocity even stronger (more negative in PS1 space).
-  CHECK(sk.vel.y < v_before);
+  CHECK(sk.vel.y < v_before);              // strongly boosted upward launch off ramp!
+  CHECK(-sk.vel.y >= 50 * 4096);           // enough to clear +350 units under default THPS gravity!
+  // Subsequent air tick applies zero counter-gravity lift (default THPS gravity runs untouched).
+  const int32_t v_after_launch = sk.vel.y;
+  CHECK(!step_player_gravity(st, sk, flip_y, &cam));
+  CHECK(sk.vel.y == v_after_launch);
 
   // Approach and cross flip_y = 400 while rising.
   sk.pos = {0, -408 * 4096, 0};
