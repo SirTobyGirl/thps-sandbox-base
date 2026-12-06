@@ -66,8 +66,9 @@ jobs:
           mkdir -p dist/thps-sandbox-linux-x86_64
           cp target/release/thps-launcher dist/thps-sandbox-linux-x86_64/
           cp build/engine/thps_viewer dist/thps-sandbox-linux-x86_64/
-          cp build/thps-extract dist/thps-sandbox-linux-x86_64/
-          cp -P build/_deps/sdl3-build/libSDL3.so* dist/thps-sandbox-linux-x86_64/
+          EXTRACT_BIN="$(find build -name 'thps-extract' -type f -executable | head -n 1)"
+          cp "$EXTRACT_BIN" dist/thps-sandbox-linux-x86_64/thps-extract
+          find build -name 'libSDL3.so*' -exec cp -P {} dist/thps-sandbox-linux-x86_64/ \;
           cp LICENSE README.md dist/thps-sandbox-linux-x86_64/
           chmod +x dist/thps-sandbox-linux-x86_64/thps-launcher \
                    dist/thps-sandbox-linux-x86_64/thps_viewer \
@@ -117,7 +118,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target\release\thps-launcher.exe $out\
           Copy-Item build\engine\thps_viewer.exe $out\
-          Copy-Item build\thps-extract.exe $out\
+          $ext = Get-ChildItem -Path build -Recurse -Filter "thps-extract.exe" | Select-Object -First 1
+          if (-not $ext) { throw "thps-extract.exe not found in build directory" }
+          Copy-Item $ext.FullName $out\
           $sdl = Get-ChildItem -Path build -Recurse -Filter "SDL3.dll" | Select-Object -First 1
           if (-not $sdl) { throw "SDL3.dll not found in build directory" }
           Copy-Item $sdl.FullName $out\
@@ -136,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -171,6 +174,17 @@ jobs:
 
       - name: Build Android APK (arm64-v8a)
         run: |
+          if [ -z "${ANDROID_KEYSTORE_PATH:-}" ]; then
+            keytool -genkeypair -v \
+              -keystore /tmp/thps-sandbox-release.keystore \
+              -storepass android -keypass android \
+              -alias thpssandbox -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=THPS Sandbox, OU=Dev, O=THPS Sandbox, L=Earth, S=Earth, C=US"
+            export ANDROID_KEYSTORE_PATH=/tmp/thps-sandbox-release.keystore
+            export ANDROID_KEYSTORE_PASSWORD=android
+            export ANDROID_KEY_ALIAS=thpssandbox
+            export ANDROID_KEY_PASSWORD=android
+          fi
           gradle -p android assembleRelease --no-daemon \
             -Psdl3SourceDir=/tmp/sdl3 \
             -PthpsFfiLib="$PWD/target/aarch64-linux-android/release/libthps_ffi.a"
@@ -209,9 +223,9 @@ jobs:
             - **Android (`thps-sandbox-android-arm64.apk`)**: Install on any 64-bit Android device (Android 8.0+), tap **Select .bin / .img / .iso Disc & Build**, then tap **Play**.
 
             ### Highlights
-            - Boot Game Mode Selector: **Classic**, **Ghosts**, **Paint** (with 3x rotating Paint Can collectables), **Portal**, and **Powerwash**
+            - Boot Game Mode Selector: **Classic**, **Ghosts**, **Paint** (with 3x rotating Paint Can collectables), **Portal** (Chell PS1 model, recursive portal-in-portal viewports, P1/P2 independent portal sets, and preloaded spawn level-link portal), **Powerwash**, and **Tonyverse** (mirrored upside-down level + low-grav gravity flip)
             - **2-Player Split Screen** (press any button on a 2nd controller, or open `Esc` / `Start` → `Options` to assign pads or pass a controller to P2 while P1 uses keyboard + mouse)
-            - In-game Start Menu with **Level Select**, **Game Mode**, **Options**, and live **Gameplay Recording** (`F9` on Linux)
+            - In-game Start Menu with **Level Select**, **Portal Link**, **Game Mode**, **Options**, and live **Gameplay Recording** (`F9` on Linux)
           files: |
             release-assets/thps-sandbox-linux-x86_64.tar.gz
             release-assets/thps-sandbox-windows-x86_64.zip

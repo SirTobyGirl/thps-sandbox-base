@@ -189,8 +189,8 @@ pub fn extract_tables(b: &[u8]) -> Result<PhysTables> {
         for (d, deck) in decks.iter_mut().enumerate() {
             let o = r + 0x54 + d * 32;
             deck.req_tapes = *b.get(o + 8).ok_or_else(|| crate::Error::Format("exe: deck record past end".into()))?;
-            for k in 0..5 {
-                deck.stats[k] = read_i32(b, o + 0x0C + k * 4)?;
+            for (k, stat) in deck.stats.iter_mut().enumerate() {
+                *stat = read_i32(b, o + 0x0C + k * 4)?;
             }
         }
         skaters.push(SkaterRecord { base_stats, combo_id: read_i32(b, r + 0x0C)?, regular_stance, decks });

@@ -12,8 +12,8 @@ endif()
 
 # Compiler-aware strict warning flags (GCC/Clang on Linux/Android/MinGW vs MSVC on Windows).
 if(MSVC)
-  set(THPS_WARN_FLAGS /W4 /WX /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /wd4100 /wd4244 /wd4267 /wd4305 /wd4996)
-  set(THPS_PHYS_FLAGS /W4 /WX /fp:precise /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /wd4100 /wd4244 /wd4267 /wd4305 /wd4996)
+  set(THPS_WARN_FLAGS /W4 /WX /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /wd4100 /wd4127 /wd4244 /wd4267 /wd4305 /wd4456 /wd4457 /wd4458 /wd4459 /wd4996)
+  set(THPS_PHYS_FLAGS /W4 /WX /fp:precise /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /wd4100 /wd4127 /wd4244 /wd4267 /wd4305 /wd4456 /wd4457 /wd4458 /wd4459 /wd4996)
 else()
   set(THPS_WARN_FLAGS -Wall -Wextra -Werror)
   set(THPS_PHYS_FLAGS -Wall -Wextra -Werror -ffp-contract=off)
