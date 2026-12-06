@@ -63,6 +63,8 @@ class Renderer {
   };
   // Replaces the active character's GPU mesh/textures with a custom procedural or modified mesh.
   bool upload_character_mesh(const CustomMesh& mesh, std::string* err);
+  // Replaces the level's GPU geometry/textures with a custom procedural level (e.g. Figure-8 planet).
+  bool upload_custom_level(const CustomMesh& mesh, std::string* err);
   void set_character_vertices(std::span<const ThpsVertex> v);
   void clear_character() { char_on_ = false; }
   // A second skinned mesh drawn once per instance (enemies, ADR-048): upload its rest mesh once, then set the posed
@@ -130,6 +132,7 @@ class Renderer {
   std::vector<Vec3> pickups_;
   std::vector<FxLine> fx_;
   GLuint vao_ = 0, vbo_ = 0, ibo_ = 0;
+  size_t level_vertex_count_ = 0;
   GLuint sampler_clamp_ = 0, sampler_repeat_ = 0;
   std::vector<GLuint> textures_;
   std::vector<ThpsBatch> batches_;

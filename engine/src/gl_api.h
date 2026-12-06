@@ -18,12 +18,8 @@ inline bool gl_load_functions(std::string* /*err*/ = nullptr) { return true; }
 #include <cstddef>
 #include <cstdint>
 
-#ifndef APIENTRY
-#define APIENTRY __stdcall
-#endif
-#ifndef APIENTRYP
-#define APIENTRYP APIENTRY *
-#endif
+#define THPS_GL_CALL __stdcall
+#define THPS_GL_CALLP THPS_GL_CALL *
 
 typedef unsigned int GLenum;
 typedef unsigned char GLboolean;
@@ -181,7 +177,7 @@ typedef char GLchar;
   X(void, Viewport, (GLint x, GLint y, GLsizei width, GLsizei height))
 
 #define THPS_GL_DECL(ret, name, args) \
-  using PFNTHPS_GL_##name = ret(APIENTRYP) args; \
+  using PFNTHPS_GL_##name = ret(THPS_GL_CALLP) args; \
   extern PFNTHPS_GL_##name thps_gl##name;
 THPS_GL_LIST(THPS_GL_DECL)
 #undef THPS_GL_DECL

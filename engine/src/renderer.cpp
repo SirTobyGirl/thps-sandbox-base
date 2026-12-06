@@ -154,8 +154,59 @@ bool Renderer::upload(const Scene& scene, std::string* err) {
     textures_.push_back(t);
   }
   batches_.assign(scene.batches().begin(), scene.batches().end());
+  level_vertex_count_ = scene.vertices().size();
   build_overlay(scene);
   ready_ = true;
+  return glGetError() == GL_NO_ERROR;
+}
+
+bool Renderer::upload_custom_level(const CustomMesh& mesh, std::string* err) {
+  if (!program_) {
+    if (err) *err = "renderer not initialised";
+    return false;
+  }
+  if (!textures_.empty()) glDeleteTextures(static_cast<GLsizei>(textures_.size()), textures_.data());
+  textures_.clear();
+  if (vbo_) glDeleteBuffers(1, &vbo_);
+  if (ibo_) glDeleteBuffers(1, &ibo_);
+  if (vao_) glDeleteVertexArrays(1, &vao_);
+  vao_ = vbo_ = ibo_ = 0;
+  batches_.clear();
+  level_vertex_count_ = 0;
+  ready_ = false;
+
+  glGenVertexArrays(1, &vao_);
+  glBindVertexArray(vao_);
+  glGenBuffers(1, &vbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(ThpsVertex)), mesh.vertices.data(), GL_STATIC_DRAW);
+  const GLsizei stride = sizeof(ThpsVertex);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, pos)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, uv)));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, rgba)));
+  glGenBuffers(1, &ibo_);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(uint32_t)), mesh.indices.data(), GL_STATIC_DRAW);
+  glBindVertexArray(0);
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  for (const CustomTexture& tex : mesh.textures) {
+    if (tex.width == 0 || tex.height == 0 || tex.rgba.size() < static_cast<size_t>(tex.width) * tex.height * 4) {
+      if (err) *err = "invalid custom level texture";
+      return false;
+    }
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(tex.width), static_cast<GLsizei>(tex.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.rgba.data());
+    textures_.push_back(t);
+  }
+  batches_ = mesh.batches;
+  level_vertex_count_ = mesh.vertices.size();
+  ready_ = !mesh.vertices.empty() && !mesh.indices.empty();
   return glGetError() == GL_NO_ERROR;
 }
 
@@ -475,7 +526,7 @@ bool Renderer::upload_character_mesh(const CustomMesh& mesh, std::string* err) {
 }
 
 void Renderer::update_level_vertices(std::span<const ThpsVertex> v) {
-  if (!vbo_ || v.empty()) return;
+  if (!vbo_ || v.empty() || v.size() != level_vertex_count_) return;
   glBindBuffer(GL_ARRAY_BUFFER, vbo_);
   glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(v.size_bytes()), v.data());
   glBindBuffer(GL_ARRAY_BUFFER, 0);

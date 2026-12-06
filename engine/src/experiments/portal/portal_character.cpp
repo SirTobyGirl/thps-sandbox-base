@@ -25,7 +25,7 @@ inline uint8_t to_u8(float v) { return static_cast<uint8_t>(std::lround(clamp01(
 
 // Deterministic 2D hash for crisp PS1 fabric/grip noise.
 inline float hash2(int x, int y) {
-  uint32_t h = static_cast<uint32_t>(x * 374761393 + y * 668265263);
+  uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u;
   h = (h ^ (h >> 13)) * 1274126177u;
   return static_cast<float>((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
 }

@@ -26,6 +26,7 @@ std::string format_time(double seconds) {
 }
 
 std::string mode_description(const std::string& id) {
+  if (id == "figure8") return "PLANET FIGURE-8 GRAVITY";
   if (id == "ghosts") return "30S LOOPING CLONES";
   if (id == "paint") return "POUR FLUID PAINT";
   if (id == "portal") return "BLUE / ORANGE PORTALS";

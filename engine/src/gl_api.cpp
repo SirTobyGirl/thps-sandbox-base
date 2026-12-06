@@ -12,10 +12,10 @@ THPS_GL_LIST(THPS_GL_DEF)
 
 namespace {
 
-using PFN_glClearDepth = void(APIENTRYP)(double);
+using PFN_glClearDepth = void(THPS_GL_CALLP)(double);
 PFN_glClearDepth g_glClearDepth_fallback = nullptr;
 
-void APIENTRY clear_depthf_via_double(GLfloat d) {
+void THPS_GL_CALL clear_depthf_via_double(GLfloat d) {
   if (g_glClearDepth_fallback) g_glClearDepth_fallback(static_cast<double>(d));
 }
 
