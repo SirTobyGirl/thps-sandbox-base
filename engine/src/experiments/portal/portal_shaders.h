@@ -29,6 +29,7 @@ precision highp float;
 precision highp int;
 
 uniform sampler2D u_tex;
+uniform vec2 u_viewport_origin;
 uniform vec2 u_viewport_size;
 uniform vec3 u_color;
 uniform int u_mode;
@@ -54,7 +55,7 @@ void main() {
     vec3 glow = u_color * (1.0 + 0.6 * smoothstep(0.9, 1.0, r));
     vec3 rgb;
     if (u_mode == 0) {
-        vec3 seen = texture(u_tex, gl_FragCoord.xy / u_viewport_size).rgb;
+        vec3 seen = texture(u_tex, (gl_FragCoord.xy - u_viewport_origin) / u_viewport_size).rgb;
         rgb = mix(seen, glow, rim);
     } else {
         rgb = mix(u_color * 0.35, glow, smoothstep(0.35, 0.9, r));

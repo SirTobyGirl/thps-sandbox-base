@@ -375,6 +375,68 @@ static void test_link_portals() {
   CHECK(c.uid == ub);  // the freed record is reused
 }
 
+// Explicit separate firing (`fire_color`) for Blue (F / L2) and Orange (G / R2) independent of queue alternation.
+static void test_fire_color_explicit() {
+  CollisionWorld world = box_room();
+  PortalSet ps;
+  // Fire Blue directly first (even though default queue is Orange).
+  CHECK(ps.fire_color(PortalId::Blue, 1, {0, 100, 0}, {-1, 0, 0}));
+  ps.step_orb(1, world);
+  CHECK(ps.get(PortalId::Blue).live && !ps.get(PortalId::Orange).live);
+  const P3 blue_first = ps.get(PortalId::Blue).center;
+
+  // Fire Blue again at the opposite wall: moves Blue without touching Orange.
+  CHECK(ps.fire_color(PortalId::Blue, 1, {0, 100, 0}, {1, 0, 0}));
+  ps.step_orb(1, world);
+  CHECK(ps.get(PortalId::Blue).live && !ps.get(PortalId::Orange).live);
+  CHECK(ps.get(PortalId::Blue).center.x > 0 && blue_first.x < 0);
+
+  // Now fire Orange at the west wall: links Blue <-> Orange.
+  CHECK(ps.fire_color(PortalId::Orange, 1, {0, 100, 0}, {-1, 0, 0}));
+  ps.step_orb(1, world);
+  CHECK(ps.linked(PortalId::Blue) && ps.linked(PortalId::Orange));
+  CHECK(ps.get(PortalId::Orange).center.x < 0);
+}
+
+// P2 independent Cyan / Magenta portal pair, 4 simultaneous wall apertures, and P1 <-> P2 cross-jumping with independent cooldowns.
+static void test_p2_portal_set_and_cross_jump() {
+  CollisionWorld world = box_room();
+  PortalSet ps;
+  // P1 places Blue (west) and Orange (east).
+  CHECK(ps.fire_color(PortalId::Blue, 1, {0, 100, 0}, {-1, 0, 0}));
+  ps.step_orb(1, world);
+  CHECK(ps.fire_color(PortalId::Orange, 1, {0, 100, 0}, {1, 0, 0}));
+  ps.step_orb(1, world);
+  CHECK(ps.linked(PortalId::Blue) && ps.linked(PortalId::Orange));
+  CHECK(!ps.linked(PortalId::Cyan) && !ps.linked(PortalId::Magenta));
+
+  // P2 places Cyan (north) and Magenta (south) independently without disturbing P1's pair.
+  CHECK(ps.fire_color(PortalId::Cyan, 1, {0, 100, 0}, {0, 0, -1}));
+  ps.step_orb(1, world);
+  CHECK(ps.fire_color(PortalId::Magenta, 1, {0, 100, 0}, {0, 0, 1}));
+  ps.step_orb(1, world);
+  CHECK(ps.linked(PortalId::Cyan) && ps.linked(PortalId::Magenta));
+  CHECK(ps.linked(PortalId::Blue) && ps.linked(PortalId::Orange));
+  CHECK(ps.apertures(1).size() == 4);
+
+  // P1 (player 0) jumps through P2's Cyan portal -> exits Magenta!
+  const P3 cyan_c = ps.get(PortalId::Cyan).center;
+  const P3 cyan_n = ps.get(PortalId::Cyan).normal;
+  Crossing cx1;
+  CHECK(ps.find_crossing_for(0, 1, cyan_c + cyan_n * 30.0, cyan_c - cyan_n * 30.0, &cx1));
+  CHECK(cx1.entry_id == PortalId::Cyan && cx1.exit_id == PortalId::Magenta && !cx1.cross_scene);
+  ps.commit_crossing_for(0);
+
+  // Immediately on the same tick, P1 is on cooldown, while P2 (player 1) can STILL jump through P1's Blue -> Orange!
+  Crossing cx1_blocked;
+  CHECK(!ps.find_crossing_for(0, 1, cyan_c + cyan_n * 30.0, cyan_c - cyan_n * 30.0, &cx1_blocked));
+  const P3 blue_c = ps.get(PortalId::Blue).center;
+  const P3 blue_n = ps.get(PortalId::Blue).normal;
+  Crossing cx2;
+  CHECK(ps.find_crossing_for(1, 1, blue_c + blue_n * 30.0, blue_c - blue_n * 30.0, &cx2));
+  CHECK(cx2.entry_id == PortalId::Blue && cx2.exit_id == PortalId::Orange && !cx2.cross_scene);
+  ps.commit_crossing_for(1);
+}
 
 int main() {
   use_tables(generate_tables());
@@ -384,6 +446,8 @@ int main() {
   test_flatness_and_vert();
   test_skater_through_pair();
   test_link_portals();
+  test_fire_color_explicit();
+  test_p2_portal_set_and_cross_jump();
   std::printf("portal_logic_headless: %d checks, %d failures\n", checks, fails);
   return fails ? 1 : 0;
 }

@@ -36,13 +36,33 @@ Vec3i from_p3(P3 p);
 P3 normal_to_p3(Vec3s n);  // Q4.12 face normal
 P3 normal_to_p3(Vec3i n);  // the widened normal of a Hit
 
-// Colours. Blue / Orange are the player's pair (orb fired); Purple / Green / Gold are the three level-link slots of a level
-// (slot 1 = Purple, 2 = Green, 3 = Gold).
-enum class PortalId : int { Blue = 0, Orange = 1, Purple = 2, Green = 3, Gold = 4 };
+// Colours. Blue / Orange are P1's pair (orb fired); Cyan / Magenta are P2's independent pair (orb fired);
+// Purple / Green / Gold are the three level-link slots of a level (slot 0 = Purple, 1 = Green, 2 = Gold).
+enum class PortalId : int { Blue = 0, Orange = 1, Purple = 2, Green = 3, Gold = 4, Cyan = 5, Magenta = 6 };
 constexpr int kLinkSlots = 3;
-inline bool is_player_portal(PortalId id) { return id == PortalId::Blue || id == PortalId::Orange; }
+constexpr size_t kPlayerPortals = 4;  // [0]=Blue, [1]=Orange (P1), [2]=Cyan, [3]=Magenta (P2)
+inline bool is_player_portal(PortalId id) {
+  return id == PortalId::Blue || id == PortalId::Orange || id == PortalId::Cyan || id == PortalId::Magenta;
+}
+inline int player_portal_index(PortalId id) {
+  switch (id) {
+    case PortalId::Blue: return 0;
+    case PortalId::Orange: return 1;
+    case PortalId::Cyan: return 2;
+    case PortalId::Magenta: return 3;
+    default: return 0;
+  }
+}
 inline PortalId slot_color(int slot) { return static_cast<PortalId>(2 + slot); }
-inline PortalId player_partner(PortalId id) { return id == PortalId::Blue ? PortalId::Orange : PortalId::Blue; }
+inline PortalId player_partner(PortalId id) {
+  switch (id) {
+    case PortalId::Blue: return PortalId::Orange;
+    case PortalId::Orange: return PortalId::Blue;
+    case PortalId::Cyan: return PortalId::Magenta;
+    case PortalId::Magenta: return PortalId::Cyan;
+    default: return PortalId::Blue;
+  }
+}
 const char* portal_name(PortalId id);
 void portal_rgb(PortalId id, float rgb[3]);  // glow colour
 
@@ -125,16 +145,17 @@ P3 crossing_point(const Crossing& c, P3 p);
 class PortalSet {
  public:
   PortalSet();
-  std::vector<Portal> portals;        // [0] Blue, [1] Orange, then the level-link portals (one per scene and slot)
+  std::vector<Portal> portals;        // [0..3] Blue/Orange (P1) & Cyan/Magenta (P2), then level-link portals
   PortalId queue = PortalId::Orange;  // the next orb's colour; flips only on a placement
   Orb orb;
   int tick_no = 0;
-  int cooldown_until = -1;
+  int cooldown_until = -1;     // P1 crossing cooldown
+  int cooldown_until_p2 = -1;  // P2 independent crossing cooldown
   std::vector<PortalEvent> events;  // drained by the caller
 
-  // The player's pair.
-  const Portal& get(PortalId id) const { return portals[static_cast<size_t>(id)]; }
-  Portal& get(PortalId id) { return portals[static_cast<size_t>(id)]; }
+  // Player portals (Blue/Orange for P1, Cyan/Magenta for P2).
+  const Portal& get(PortalId id) const { return portals[static_cast<size_t>(player_portal_index(id))]; }
+  Portal& get(PortalId id) { return portals[static_cast<size_t>(player_portal_index(id))]; }
   bool linked(PortalId id) const { return linked(get(id)); }
   bool linked(const Portal& p) const { return p.live && p.partner >= 0 && portals[static_cast<size_t>(p.partner)].live; }
   const Portal* partner_of(const Portal& p) const { return p.partner >= 0 ? &portals[static_cast<size_t>(p.partner)] : nullptr; }
@@ -158,6 +179,8 @@ class PortalSet {
   // Fires the queued colour from `from` along `dir` (horizontal unit). Returns false while an orb is unresolved (it is resolved by the
   // next `step_orb`, so one per tick at most).
   bool fire(int scene_id, P3 from, P3 dir);
+  // Fires an explicit player portal colour (`PortalId::Blue` or `PortalId::Orange`) directly.
+  bool fire_color(PortalId color, int scene_id, P3 from, P3 dir);
   // The shot, resolved at once like a hitscan (ADR-093: the orb used to fly for up to 40 ticks and a second shot was refused meanwhile):
   // queues `Placed` / `Fizzled` events and flips the queue on a placement. `step_orb_once` is one 220-unit leg of it.
   void step_orb(int scene_id, const CollisionWorld& world);
@@ -166,9 +189,14 @@ class PortalSet {
   bool place_on_wall(PortalId id, int scene_id, P3 hit, P3 n, const CollisionWorld& world, const char** why);
 
   // The swept test `prev -> cur` (Y-up reference point of the traveller) against every live, linked portal of `scene_id`,
-  // front to back, within the oval, with the re-entry cooldown.
-  bool find_crossing(int scene_id, P3 prev, P3 cur, Crossing* out);
-  void commit_crossing() { cooldown_until = tick_no + kPortalCooldownTicks; }
+  // front to back, within the oval, with per-player re-entry cooldown (player_idx: 0 = P1, 1 = P2).
+  bool find_crossing(int scene_id, P3 prev, P3 cur, Crossing* out) { return find_crossing_for(0, scene_id, prev, cur, out); }
+  bool find_crossing_for(int player_idx, int scene_id, P3 prev, P3 cur, Crossing* out);
+  void commit_crossing() { commit_crossing_for(0); }
+  void commit_crossing_for(int player_idx) {
+    if (player_idx == 1) cooldown_until_p2 = tick_no + kPortalCooldownTicks;
+    else cooldown_until = tick_no + kPortalCooldownTicks;
+  }
   void next_tick() { ++tick_no; }
 
   // Collision cut-outs of the wall portals of `scene_id` that are linked (the skater can leave through the wall).

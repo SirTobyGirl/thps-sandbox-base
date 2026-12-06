@@ -26,13 +26,24 @@ const char* portal_name(PortalId id) {
     case PortalId::Purple: return "PURPLE";
     case PortalId::Green: return "GREEN";
     case PortalId::Gold: return "GOLD";
+    case PortalId::Cyan: return "CYAN";
+    case PortalId::Magenta: return "MAGENTA";
   }
   return "?";
 }
 
 void portal_rgb(PortalId id, float rgb[3]) {
-  static const float c[5][3] = {{0.15f, 0.55f, 1.0f}, {1.0f, 0.55f, 0.1f}, {0.7f, 0.2f, 0.95f}, {0.2f, 0.9f, 0.35f}, {1.0f, 0.82f, 0.15f}};
-  for (int i = 0; i < 3; ++i) rgb[i] = c[static_cast<int>(id)][i];
+  static const float c[7][3] = {
+      {0.15f, 0.55f, 1.0f},   // Blue (P1)
+      {1.0f, 0.55f, 0.1f},    // Orange (P1)
+      {0.7f, 0.2f, 0.95f},    // Purple (Level Link)
+      {0.2f, 0.9f, 0.35f},    // Green (Level Link)
+      {1.0f, 0.82f, 0.15f},   // Gold (Level Link)
+      {0.08f, 0.92f, 0.88f},  // Cyan (P2)
+      {0.98f, 0.22f, 0.72f},  // Magenta (P2)
+  };
+  const int idx = std::clamp(static_cast<int>(id), 0, 6);
+  for (int i = 0; i < 3; ++i) rgb[i] = c[idx][i];
 }
 
 bool Portal::inside_oval(P3 p, double grow) const {
@@ -99,21 +110,23 @@ void xf_skater(SkaterState& s, const Xf& x) {
 }
 
 PortalSet::PortalSet() {
-  portals.resize(2);
-  for (int i = 0; i < 2; ++i) {
-    portals[static_cast<size_t>(i)].id = i == 0 ? PortalId::Blue : PortalId::Orange;
-    portals[static_cast<size_t>(i)].uid = i;
-    portals[static_cast<size_t>(i)].partner = 1 - i;
+  portals.resize(kPlayerPortals);
+  const PortalId ids[kPlayerPortals] = {PortalId::Blue, PortalId::Orange, PortalId::Cyan, PortalId::Magenta};
+  const int partners[kPlayerPortals] = {1, 0, 3, 2};
+  for (size_t i = 0; i < kPlayerPortals; ++i) {
+    portals[i].id = ids[i];
+    portals[i].uid = static_cast<int>(i);
+    portals[i].partner = partners[i];
   }
 }
 
 const Portal* PortalSet::link_portal(int scene_id, int slot) const {
-  for (size_t i = 2; i < portals.size(); ++i)
+  for (size_t i = kPlayerPortals; i < portals.size(); ++i)
     if (portals[i].scene_id == scene_id && portals[i].slot == slot) return &portals[i];
   return nullptr;
 }
 Portal* PortalSet::link_portal(int scene_id, int slot) {
-  for (size_t i = 2; i < portals.size(); ++i)
+  for (size_t i = kPlayerPortals; i < portals.size(); ++i)
     if (portals[i].scene_id == scene_id && portals[i].slot == slot) return &portals[i];
   return nullptr;
 }
@@ -167,7 +180,7 @@ void PortalSet::place_free(PortalId id, int scene_id, P3 where, P3 facing, const
 Portal& PortalSet::place_link(int scene_id, int slot, P3 where, P3 facing, const CollisionWorld* world, const std::string& label) {
   Portal* p = link_portal(scene_id, slot);
   if (!p) {
-    for (size_t i = 2; i < portals.size() && !p; ++i)
+    for (size_t i = kPlayerPortals; i < portals.size() && !p; ++i)
       if (portals[i].slot < 0) p = &portals[i];  // a freed slot
     if (!p) {
       portals.emplace_back();
@@ -190,10 +203,14 @@ Portal& PortalSet::place_link(int scene_id, int slot, P3 where, P3 facing, const
 }
 
 bool PortalSet::fire(int scene_id, P3 from, P3 dir) {
+  return fire_color(queue, scene_id, from, dir);
+}
+
+bool PortalSet::fire_color(PortalId color, int scene_id, P3 from, P3 dir) {
   if (orb.live) return false;
   orb = Orb{};
   orb.live = true;
-  orb.color = queue;
+  orb.color = color;
   orb.scene_id = scene_id;
   orb.pos = from;
   orb.dir = unit({dir.x, dir.y, dir.z});
@@ -295,10 +312,11 @@ void PortalSet::step_orb_once(int scene_id, const CollisionWorld& world) {
   }
 }
 
-bool PortalSet::find_crossing(int scene_id, P3 prev, P3 cur, Crossing* out) {
+bool PortalSet::find_crossing_for(int player_idx, int scene_id, P3 prev, P3 cur, Crossing* out) {
   bool found = false;
   double best_t = 2.0;
-  if (tick_no >= cooldown_until) {
+  const int cd = (player_idx == 1) ? cooldown_until_p2 : cooldown_until;
+  if (tick_no >= cd) {
     for (const Portal& p : portals) {
       if (!p.live || p.scene_id != scene_id || !linked(p)) continue;
       const double d0 = p.side(prev), d1 = p.side(cur);

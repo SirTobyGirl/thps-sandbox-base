@@ -25,6 +25,7 @@ bool PortalRenderer::init(std::string* err) {
   u_ax_ = glGetUniformLocation(program_, "u_axis_x");
   u_ay_ = glGetUniformLocation(program_, "u_axis_y");
   u_tex_ = glGetUniformLocation(program_, "u_tex");
+  u_vp_origin_ = glGetUniformLocation(program_, "u_viewport_origin");
   u_vp_ = glGetUniformLocation(program_, "u_viewport_size");
   u_color_ = glGetUniformLocation(program_, "u_color");
   u_mode_ = glGetUniformLocation(program_, "u_mode");
@@ -33,11 +34,13 @@ bool PortalRenderer::init(std::string* err) {
 }
 
 void PortalRenderer::release() {
-  for (Target& t : targets_) {
-    if (t.fbo) glDeleteFramebuffers(1, &t.fbo);
-    if (t.color) glDeleteTextures(1, &t.color);
-    if (t.depth) glDeleteRenderbuffers(1, &t.depth);
-    t = Target{};
+  for (int d = 0; d < kMaxDepth; ++d) {
+    for (Target& t : targets_[d]) {
+      if (t.fbo) glDeleteFramebuffers(1, &t.fbo);
+      if (t.color) glDeleteTextures(1, &t.color);
+      if (t.depth) glDeleteRenderbuffers(1, &t.depth);
+      t = Target{};
+    }
   }
   for (Label& l : labels_) if (l.tex) glDeleteTextures(1, &l.tex);
   labels_.clear();
@@ -73,10 +76,12 @@ bool PortalRenderer::targets_complete() const {
   GLint prev = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
   bool ok = true;
-  for (const Target& t : targets_) {
-    if (!t.fbo) continue;  // not allocated yet (fewer portals in view)
-    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
-    ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  for (int d = 0; d < kMaxDepth; ++d) {
+    for (const Target& t : targets_[d]) {
+      if (!t.fbo) continue;  // not allocated yet (fewer portals / shallower recursion)
+      glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+      ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
   }
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev));
   return ok;
@@ -104,12 +109,15 @@ bool PortalRenderer::in_frustum(const phys::Portal& p, const CamView& cam, const
 }
 
 void PortalRenderer::draw_oval(const Mat4& mvp, P3 c, P3 ax, P3 ay, const float rgb[3], int mode, GLuint tex, int vp_w, int vp_h) {
+  GLint cur_vp[4] = {0, 0, vp_w, vp_h};
+  glGetIntegerv(GL_VIEWPORT, cur_vp);
   glUseProgram(program_);
   glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, mvp.m);
   glUniform3f(u_center_, static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z));
   glUniform3f(u_ax_, static_cast<float>(ax.x), static_cast<float>(ax.y), static_cast<float>(ax.z));
   glUniform3f(u_ay_, static_cast<float>(ay.x), static_cast<float>(ay.y), static_cast<float>(ay.z));
   glUniform3f(u_color_, rgb[0], rgb[1], rgb[2]);
+  glUniform2f(u_vp_origin_, static_cast<float>(cur_vp[0]), static_cast<float>(cur_vp[1]));
   glUniform2f(u_vp_, static_cast<float>(vp_w), static_cast<float>(vp_h));
   glUniform1i(u_mode_, mode);
   glUniform1i(u_tex_, 0);
@@ -177,8 +185,10 @@ void PortalRenderer::draw_labels(const phys::PortalSet& ps, int scene_id, int ex
   }
 }
 
-// Solid glowing ovals (no nested targets): every live portal of `scene_id` but `exclude`, facing the camera, plus door labels.
-void PortalRenderer::draw_solid_set(const phys::PortalSet& ps, int scene_id, int exclude, const Mat4& mvp, const CamView& cam, int vp_w, int vp_h) {
+// Draws every visible portal inside a portal's offscreen view: uses the nested child target texture (mode 0)
+// when recursive views were rendered at `child_depth`, or falls back to a solid glowing oval (mode 1) at max depth / unlinked.
+void PortalRenderer::draw_nested_set(const phys::PortalSet& ps, int scene_id, int exclude, const Mat4& mvp, const CamView& cam,
+                                     int vp_w, int vp_h, int child_depth, const std::vector<int>& child_slots) {
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glDepthMask(GL_TRUE);
@@ -192,44 +202,62 @@ void PortalRenderer::draw_solid_set(const phys::PortalSet& ps, int scene_id, int
     float rgb[3];
     phys::portal_rgb(p.id, rgb);
     const P3 c = p.center - p.normal * static_cast<double>(recess_for(p, side));
-    draw_oval(mvp, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 1, 0, vp_w, vp_h);
+    const int cslot = (child_depth < kMaxDepth && static_cast<size_t>(p.uid) < child_slots.size())
+                          ? child_slots[static_cast<size_t>(p.uid)]
+                          : -1;
+    if (cslot >= 0) {
+      draw_oval(mvp, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 0, targets_[child_depth][cslot].color, vp_w, vp_h);
+    } else {
+      draw_oval(mvp, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 1, 0, vp_w, vp_h);
+    }
   }
   glDisable(GL_BLEND);
 }
 
-int PortalRenderer::render_views(const phys::PortalSet& ps, int active_scene, const CamView& cam, const Mat4& proj, int vp_w, int vp_h, const Lookup& look) {
-  visible_ids_.clear();
-  visible_uids_.clear();
-  slot_of_.assign(ps.portals.size(), -1);
-  if (!program_) return 0;
-  const int tw = std::max(16, vp_w / 2), th = std::max(16, vp_h / 2);  // half resolution
-  GLint prev_fbo = 0, vp[4];
-  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-  glGetIntegerv(GL_VIEWPORT, vp);
+int PortalRenderer::render_depth(const phys::PortalSet& ps, int active_scene, int exclude_uid, const CamView& cam, const Mat4& proj,
+                                 int tw, int th, int depth, int max_depth, const Lookup& look, std::vector<int>& out_slots) {
+  out_slots.assign(ps.portals.size(), -1);
+  if (depth >= max_depth || depth >= kMaxDepth) return 0;
   int used = 0;
   for (const phys::Portal& p : ps.portals) {
     if (used >= kMaxViews) break;
-    if (!p.live || p.scene_id != active_scene || !ps.linked(p)) continue;
+    if (!p.live || p.scene_id != active_scene || p.uid == exclude_uid || !ps.linked(p)) continue;
     if (p.side(to_p(cam.pos)) <= 0) continue;  // seen from behind: nothing to show
     if (!in_frustum(p, cam, proj)) continue;   // only portals inside the camera frustum get a view
     const phys::Portal& q = ps.portals[static_cast<size_t>(p.partner)];
     SceneView sv;
     if (!look(q.scene_id, &sv) || !sv.gpu) continue;
-    Target& t = targets_[used];
-    if (!ensure_target(t, tw, th)) continue;
+
     // The camera carried through the pair: M = T_B R180 T_A^-1.
     const phys::Xf xf = phys::make_xf(p, q);
     const Vec3 pos = to_v(xf.point(to_p(cam.pos)));
     const Vec3 right = to_v(xf.vec(to_p(cam.right))), up = to_v(xf.vec(to_p(cam.up))), fwd = to_v(xf.vec(to_p(cam.fwd)));
-    const Mat4 vview = view_from_basis(pos, right, up, fwd);
-    const Mat4 mvp = proj * vview;
+    CamView vcam;
+    vcam.pos = pos;
+    vcam.right = right;
+    vcam.up = up;
+    vcam.fwd = fwd;
+    vcam.vfov = cam.vfov;
+    const Mat4 mvp = proj * vcam.view();
+
+    // Render any nested portals visible from inside this portal's view FIRST into `targets_[depth + 1]`
+    // so there is never a texture read/write feedback loop when we composite them into `targets_[depth]`.
+    std::vector<int> child_slots;
+    if (depth + 1 < max_depth && depth + 1 < kMaxDepth) {
+      render_depth(ps, q.scene_id, q.uid, vcam, proj, tw, th, depth + 1, max_depth, look, child_slots);
+    }
+
+    Target& t = targets_[depth][used];
+    if (!ensure_target(t, tw, th)) continue;
     RenderSettings st = sv.settings;
     st.scene_only = true;
-    const P3 n = q.normal;  // keep what is in front of the exit portal, discard what is behind it
+    st.include_characters = true;  // show Tony Hawk (and P2 in split screen) inside every portal view
+    const P3 n = q.normal;         // keep what is in front of the exit portal, discard what is behind it
     st.clip_plane[0] = static_cast<float>(n.x);
     st.clip_plane[1] = static_cast<float>(n.y);
     st.clip_plane[2] = static_cast<float>(n.z);
     st.clip_plane[3] = static_cast<float>(-phys::dot(n, q.center));
+
     glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     glViewport(0, 0, t.w, t.h);
     glClearColor(sv.clear[0], sv.clear[1], sv.clear[2], 1.0f);
@@ -237,18 +265,37 @@ int PortalRenderer::render_views(const phys::PortalSet& ps, int active_scene, co
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     sv.gpu->draw(mvp, st);
-    CamView vcam;
-    vcam.pos = pos; vcam.right = right; vcam.up = up; vcam.fwd = fwd;
-    draw_solid_set(ps, q.scene_id, q.uid, mvp, vcam, t.w, t.h);
+
+    draw_nested_set(ps, q.scene_id, q.uid, mvp, vcam, t.w, t.h, depth + 1, child_slots);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     draw_labels(ps, q.scene_id, q.uid, mvp, vcam, t.w, t.h);
     glDisable(GL_BLEND);
-    slot_of_[static_cast<size_t>(p.uid)] = used;
-    visible_ids_.push_back(p.id);
-    visible_uids_.push_back(p.uid);
+
+    out_slots[static_cast<size_t>(p.uid)] = used;
+    if (depth > max_depth_reached_) max_depth_reached_ = depth;
+    if (depth == 0) {
+      visible_ids_.push_back(p.id);
+      visible_uids_.push_back(p.uid);
+    }
     ++used;
   }
+  return used;
+}
+
+int PortalRenderer::render_views(const phys::PortalSet& ps, int active_scene, const CamView& cam, const Mat4& proj, int vp_w, int vp_h, const Lookup& look,
+                                 int max_depth) {
+  visible_ids_.clear();
+  visible_uids_.clear();
+  slot_of_.assign(ps.portals.size(), -1);
+  max_depth_reached_ = -1;
+  if (!program_) return 0;
+  const int tw = std::max(16, vp_w / 2), th = std::max(16, vp_h / 2);  // half resolution
+  const int clamped_depth = std::clamp(max_depth, 1, kMaxDepth);
+  GLint prev_fbo = 0, vp[4];
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+  glGetIntegerv(GL_VIEWPORT, vp);
+  const int used = render_depth(ps, active_scene, -1, cam, proj, tw, th, 0, clamped_depth, look, slot_of_);
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
   glViewport(vp[0], vp[1], vp[2], vp[3]);
   return used;
@@ -265,12 +312,18 @@ void PortalRenderer::draw_quads(const phys::PortalSet& ps, int active_scene, con
   for (const phys::Portal& p : ps.portals) {
     if (!p.live || p.scene_id != active_scene) continue;
     const double side = p.side(to_p(cam.pos));
-    if (side <= 0) continue;
     float rgb[3];
     phys::portal_rgb(p.id, rgb);
+    if (side <= 0) {
+      if (!p.on_wall) {  // freestanding level-link portal: show a dimmed back oval so you can spot it from behind
+        const float back_rgb[3] = {rgb[0] * 0.45f, rgb[1] * 0.45f, rgb[2] * 0.45f};
+        draw_oval(view_proj, p.center, p.tangent() * p.half_w, P3{0, p.half_h, 0}, back_rgb, 1, 0, vp_w, vp_h);
+      }
+      continue;
+    }
     const P3 c = p.center - p.normal * static_cast<double>(recess_for(p, side));
     const int slot = static_cast<size_t>(p.uid) < slot_of_.size() ? slot_of_[static_cast<size_t>(p.uid)] : -1;
-    if (slot >= 0) draw_oval(view_proj, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 0, targets_[slot].color, vp_w, vp_h);
+    if (slot >= 0) draw_oval(view_proj, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 0, targets_[0][slot].color, vp_w, vp_h);
     else draw_oval(view_proj, c, p.tangent() * p.half_w, P3{0, p.half_h, 0}, rgb, 1, 0, vp_w, vp_h);
   }
   draw_labels(ps, active_scene, -1, view_proj, cam, vp_w, vp_h);

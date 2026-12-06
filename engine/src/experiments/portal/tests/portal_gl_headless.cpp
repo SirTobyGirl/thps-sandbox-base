@@ -46,6 +46,22 @@ int main() {
         const GLenum ge = glGetError();
         std::printf("portal views rendered: %d, targets complete: %d, GL error 0x%x\n", n, pr.targets_complete() ? 1 : 0, ge);
         views_ok = n == 2 && pr.targets_complete() && ge == GL_NO_ERROR;
+
+        // Recursive portal-in-portal test: facing Blue & Orange portals so looking into Blue sees Blue inside Orange recursively.
+        thps::phys::PortalSet ps_rec;
+        ps_rec.place_free(thps::phys::PortalId::Blue, 1, {0, 0, -250.0}, {0, 0, 1}, nullptr);
+        ps_rec.place_free(thps::phys::PortalId::Orange, 1, {0, 0, 250.0}, {0, 0, -1}, nullptr);
+        thps::CamView rcam;
+        rcam.pos = {0, 145, 50};
+        rcam.fwd = {0, 0, -1};
+        rcam.right = {-1, 0, 0};
+        const int nr = pr.render_views(ps_rec, 1, rcam, thps::perspective(1.0f, 1.0f, 8.0f, 8000.0f), 128, 128,
+                                       [&](int, thps::PortalRenderer::SceneView* sv) { sv->gpu = &r; return true; });
+        const GLenum ge_rec = glGetError();
+        std::printf("recursive portal views: %d, max_depth_reached: %d (expected %d), targets complete: %d, GL error 0x%x\n",
+                    nr, pr.max_depth_reached(), thps::PortalRenderer::kMaxDepth - 1, pr.targets_complete() ? 1 : 0, ge_rec);
+        views_ok = views_ok && nr == 1 && pr.max_depth_reached() == thps::PortalRenderer::kMaxDepth - 1 &&
+                   pr.targets_complete() && ge_rec == GL_NO_ERROR;
         r.release();
       }
     }
