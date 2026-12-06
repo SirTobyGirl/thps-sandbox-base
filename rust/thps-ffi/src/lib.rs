@@ -2561,6 +2561,60 @@ pub unsafe extern "C" fn thps_audio_free(a: *mut ThpsAudio) {
     }
 }
 
+/// Packs a user-supplied disc image (`.bin`, `.cue`, `.img`, `.iso`) into `<out_dir>/<stem>.thpkg`.
+/// Writes the resulting `.thpkg` path (NUL-terminated) into `out_path` (`out_path_cap` bytes) when non-null.
+///
+/// # Safety
+/// `disc_path` and `out_dir` must be valid NUL-terminated UTF-8 strings; `out_path` (if non-null) must be writable for `out_path_cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn thps_pack_disc(
+    disc_path: *const c_char,
+    out_dir: *const c_char,
+    out_path: *mut c_char,
+    out_path_cap: usize,
+) -> i32 {
+    if disc_path.is_null() || out_dir.is_null() {
+        set_err("null pointer");
+        return THPS_ERR_NULL;
+    }
+    let Ok(disc_s) = CStr::from_ptr(disc_path).to_str() else {
+        set_err("disc_path is not valid UTF-8");
+        return THPS_ERR_UTF8;
+    };
+    let Ok(out_s) = CStr::from_ptr(out_dir).to_str() else {
+        set_err("out_dir is not valid UTF-8");
+        return THPS_ERR_UTF8;
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let mut p = std::path::PathBuf::from(disc_s);
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) && p.with_extension("cue").exists() {
+            p = p.with_extension("cue");
+        }
+        let opts = thps_extract::pipeline::Options::default();
+        thps_extract::library::build_package(&p, std::path::Path::new(out_s), &opts)
+    }));
+    match res {
+        Ok(Ok(built)) => {
+            if !out_path.is_null() && out_path_cap > 0 {
+                let s = built.output.to_string_lossy();
+                let bytes = s.as_bytes();
+                let n = bytes.len().min(out_path_cap - 1);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_path as *mut u8, n);
+                *out_path.add(n) = 0;
+            }
+            THPS_OK
+        }
+        Ok(Err(e)) => {
+            set_err(e);
+            THPS_ERR_DECODE
+        }
+        Err(_) => {
+            set_err("panic inside thps_pack_disc");
+            THPS_ERR_PANIC
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2711,6 +2765,9 @@ mod tests {
             let bad = CString::new("/nonexistent/x.thpkg").unwrap();
             assert_eq!(thps_package_open_file(bad.as_ptr(), &mut pkg), THPS_ERR_IO);
             assert!(pkg.is_null());
+            assert_eq!(thps_pack_disc(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0), THPS_ERR_NULL);
+            let out_dir = CString::new("/tmp").unwrap();
+            assert_eq!(thps_pack_disc(bad.as_ptr(), out_dir.as_ptr(), std::ptr::null_mut(), 0), THPS_ERR_DECODE);
             let mut buf = [0 as c_char; 64];
             let full = thps_last_error(buf.as_mut_ptr(), buf.len());
             assert!(full > 0 && buf[0] != 0);

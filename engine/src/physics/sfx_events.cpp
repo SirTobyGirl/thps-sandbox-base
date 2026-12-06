@@ -90,8 +90,8 @@ void SoundEvents::loops(const SoundFrame& f, Prng& rng) {
     sink_->stop(grind_voice_);
     grind_voice_ = 0;
   }
-  // Rolling: ground and not bailing; a terrain change restarts it.
-  const bool roll_on = s.state == kGround && !s.bailing;
+  // Rolling: ground or manual and not bailing; a terrain change restarts it.
+  const bool roll_on = (s.state == kGround || s.state == kManual) && !s.bailing;
   if (roll_voice_ && (!roll_on || s.terrain_id != roll_terrain_)) {
     sink_->stop(roll_voice_);
     roll_voice_ = 0;
@@ -136,13 +136,17 @@ void SoundEvents::events(const SoundFrame& f, Prng& rng) {
   bool ollie_sound = false;
   if (f.skater_events)
     for (uint8_t k : *f.skater_events) {
-      ollie_sound = true;
-      sink_->play(k == static_cast<uint8_t>(SoundKind::OllieOffMetalRail) ? sfx::kOllieMetal : sfx::kOllie, 8192);
+      if (k == static_cast<uint8_t>(SoundKind::Revert)) {
+        sink_->play(sfx::kBrake, 8192);
+      } else {
+        ollie_sound = true;
+        sink_->play(k == static_cast<uint8_t>(SoundKind::OllieOffMetalRail) ? sfx::kOllieMetal : sfx::kOllie, 8192);
+      }
     }
   // Leaving a metal rail by its end or a sharp bend: the same sound as the ollie off it.
   if (!ollie_sound && metal_truck && s.state != kOnRail && !s.bailing) sink_->play(sfx::kOllieMetal, 8192);
-  // Landing on the ground after a trick-ready flight.
-  if (f.prev_air_trick_ready && f.prev_state != kGround && s.state == kGround && !s.bailing) {
+  // Landing on the ground (or directly into a manual) after a trick-ready flight.
+  if (f.prev_air_trick_ready && f.prev_state != kGround && f.prev_state != kManual && (s.state == kGround || s.state == kManual) && !s.bailing) {
     switch (s.terrain_id) {
       case 2: sink_->play(38 + rng.next(2), 8192); break;
       case 10: case 12: sink_->play(sfx::kLandMetal, 8192); break;

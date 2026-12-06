@@ -2,12 +2,16 @@
 
 use eframe::egui;
 use std::path::PathBuf;
-use thps_launcher::{default_out_dir, find_viewer, play_args, Session, Status};
+use thps_launcher::{default_out_dir, find_viewer, list_package_levels, play_args_full, Session, Status, LAUNCHER_MODES};
 
 struct App {
     s: Session,
     viewer: String,
     level: String,
+    levels: Vec<String>,
+    levels_for: Option<PathBuf>,
+    mode: String,
+    record: bool,
     extra: String,
     chosen: Option<PathBuf>,
     play_error: Option<String>,
@@ -19,15 +23,37 @@ impl App {
             s: Session::new(default_out_dir()),
             viewer: find_viewer().map(|p| p.display().to_string()).unwrap_or_else(|| "thps_viewer".into()),
             level: "warehouse".into(),
+            levels: Vec::new(),
+            levels_for: None,
+            mode: String::new(),
+            record: false,
             extra: String::new(),
             chosen: None,
             play_error: None,
         }
     }
 
+    fn refresh_levels(&mut self) {
+        if self.levels_for == self.chosen {
+            return;
+        }
+        self.levels_for = self.chosen.clone();
+        self.levels = self.chosen.as_deref().map(list_package_levels).unwrap_or_default();
+        if !self.levels.is_empty() && !self.levels.iter().any(|l| l == &self.level) {
+            if self.levels.iter().any(|l| l == "skware") {
+                self.level = "skware".into();
+            } else {
+                self.level = self.levels[0].clone();
+            }
+        }
+    }
+
     fn play(&mut self, pkg: &std::path::Path) {
         self.play_error = None;
-        if let Err(e) = std::process::Command::new(&self.viewer).args(play_args(pkg, &self.level, &self.extra)).spawn() {
+        if let Err(e) = std::process::Command::new(&self.viewer)
+            .args(play_args_full(pkg, &self.level, &self.mode, self.record, &self.extra))
+            .spawn()
+        {
             self.play_error = Some(format!("cannot start {}: {e}", self.viewer));
         }
     }
@@ -39,6 +65,7 @@ impl App {
             self.s.select(p);
         }
         if self.s.busy() {
+            self.levels_for = None;
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
 
@@ -114,6 +141,7 @@ impl App {
             if self.chosen.as_ref().is_none_or(|c| !lib.contains(c)) {
                 self.chosen = if let Status::Done { output, .. } = &self.s.status { lib.iter().find(|p| *p == output).cloned() } else { None }.or_else(|| lib.first().cloned());
             }
+            self.refresh_levels();
             ui.horizontal(|ui| {
                 ui.label("Package:");
                 let cur = self.chosen.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -124,8 +152,24 @@ impl App {
                     }
                 });
                 ui.label("Level:");
-                ui.add(egui::TextEdit::singleline(&mut self.level).desired_width(110.0)).on_hover_text("warehouse, school, ... (thps_viewer --list-levels lists them)");
+                if self.levels.is_empty() {
+                    ui.add(egui::TextEdit::singleline(&mut self.level).desired_width(110.0)).on_hover_text("warehouse, school, ... (thps_viewer --list-levels lists them)");
+                } else {
+                    egui::ComboBox::from_id_salt("lvl").selected_text(self.level.as_str()).show_ui(ui, |ui| {
+                        for lvl in &self.levels {
+                            ui.selectable_value(&mut self.level, lvl.clone(), lvl);
+                        }
+                    });
+                }
+                ui.label("Mode:");
+                let mode_label = LAUNCHER_MODES.iter().find(|(k, _)| *k == self.mode).map(|(_, l)| *l).unwrap_or("Ask on boot");
+                egui::ComboBox::from_id_salt("mode").selected_text(mode_label).show_ui(ui, |ui| {
+                    for &(val, label) in &LAUNCHER_MODES {
+                        ui.selectable_value(&mut self.mode, val.to_string(), label);
+                    }
+                });
             });
+            ui.checkbox(&mut self.record, "Record gameplay video on start (saved to ~/Videos; F9 or Start menu toggles in-game)");
             ui.horizontal(|ui| {
                 ui.label("Extra options:");
                 ui.add(egui::TextEdit::singleline(&mut self.extra).desired_width(260.0)).on_hover_text("e.g. --experiment paint   --no-help   --mute");
@@ -144,7 +188,7 @@ impl App {
             ui.colored_label(egui::Color32::LIGHT_RED, e);
             ui.weak("Build the viewer first: cmake -S . -B build && cmake --build build");
         }
-        ui.weak("In the game: arrows or WASD move, Space jump, Z grind, X flip, C grab, Q/E spin, R respawn, Tab camera, Esc quits.");
+        ui.weak("In the game: arrows or WASD move, Space jump, Z grind, X flip, C grab, Q/E spin, R respawn, Tab camera, F9 record, Esc / Start opens menu.");
 
         ui.separator();
         egui::ScrollArea::vertical().stick_to_bottom(true).max_height(120.0).show(ui, |ui| {

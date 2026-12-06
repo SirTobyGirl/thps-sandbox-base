@@ -53,6 +53,10 @@ class Mixer : public phys::SfxSink {
   explicit Mixer(const SfxBank* bank, int sfx_volume = 12) : bank_(bank) { set_sfx_volume(sfx_volume); }
   void set_sfx_volume(int v);  // 0..12; the master level is v * 1365
   int32_t master_level() const { return master_; }
+  void set_output_scale_pct(int pct);  // 0..200 output gain percentage applied in render() (default 100)
+  int output_scale_pct() const;
+  void set_muted(bool muted);
+  bool is_muted() const;
 
   // SfxSink (thread-safe).
   uint32_t play(int32_t id, int32_t vol) override;
@@ -78,6 +82,8 @@ class Mixer : public phys::SfxSink {
   static void env_step(Voice& v);
   const SfxBank* bank_;
   int32_t master_ = 16380;
+  int output_scale_pct_ = 100;
+  bool muted_ = false;
   mutable std::mutex m_;
   Voice voices_[kVoices];
   uint32_t busy() const;

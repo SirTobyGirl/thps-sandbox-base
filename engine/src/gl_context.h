@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "gl_api.h"
+
 namespace thps {
 
 struct GlWindow {
@@ -29,11 +31,26 @@ struct GlWindow {
       return false;
     }
     context = SDL_GL_CreateContext(window);
+#if defined(_WIN32)
+    // Some Windows GPU drivers omit WGL_EXT_create_context_es2_profile; fall back to Core 3.3 (ARB_ES3_compatibility).
+    if (!context) {
+      SDL_DestroyWindow(window);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+      SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+      window = SDL_CreateWindow(title, width, height, flags);
+      if (window) context = SDL_GL_CreateContext(window);
+    }
+#endif
     if (!context) {
       if (err) *err = std::string("SDL_GL_CreateContext (GLES 3.0): ") + SDL_GetError();
       return false;
     }
     SDL_GL_MakeCurrent(window, context);
+    if (!gl_load_functions(err)) {
+      destroy();
+      return false;
+    }
     return true;
   }
 

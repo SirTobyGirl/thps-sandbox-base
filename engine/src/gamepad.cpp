@@ -36,6 +36,7 @@ bool pad_to_input(const PadSnapshot& p, phys::Input* in) {
   in->sp_swing = p.l1;
   in->sp_zip = p.r1;
   in->sp_dodge = p.r2 > kPadTriggerOn;
+  in->revert = p.r2 > kPadTriggerOn;
   in->sp_toggle = p.l2 > kPadTriggerOn;  // blended: board <-> Spider-Man
   in->sp_board_swing = p.l3;
   in->sp_board_zip = p.r3;

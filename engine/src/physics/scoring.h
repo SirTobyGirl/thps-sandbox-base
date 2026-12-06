@@ -17,7 +17,7 @@ struct LandResult {
 
 class Scoring {
  public:
-  static constexpr int kSlots = 80;
+  static constexpr int kSlots = 84;
   static constexpr int kSpecialThreshold = 3000, kSpecialTime = 750;
 
   int32_t run_trick_count[kSlots] = {}, combo_trick_count[kSlots] = {};

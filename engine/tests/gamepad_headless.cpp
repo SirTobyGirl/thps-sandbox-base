@@ -76,10 +76,11 @@ int main() {
     p.l2 = 5000;
     p.r2 = 20000;
     pad_to_input(p, &in);
-    CHECK(!in.sp_toggle && in.sp_dodge);
+    CHECK(!in.sp_toggle && in.sp_dodge && in.revert);
     p.l2 = 30000;
+    p.r2 = 1000;
     pad_to_input(p, &in);
-    CHECK(in.sp_toggle);
+    CHECK(in.sp_toggle && !in.revert);
     p = {};
     p.l3 = true; p.r3 = true;
     pad_to_input(p, &in);

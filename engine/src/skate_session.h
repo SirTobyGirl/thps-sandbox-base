@@ -96,6 +96,8 @@ class SkateSession {
   const phys::GapState& gaps() const { return gaps_; }
   void set_blood_enabled(bool on) { blood_enabled_ = on; }
   void set_fx_demo(bool on) { fx_demo_ = on; }  // visual check: every effect fires each tick wherever the skater is
+  void set_extended_moveset(bool on) { skater_.set_extended_moveset(on); }
+  bool extended_moveset() const { return skater_.cfg.extended_moveset; }
 
   // Where and which way a fresh run starts (Y-up world, unit heading on the XZ plane), whatever the skater has done since.
   Vec3 spawn_position() const;
@@ -155,7 +157,7 @@ class SkateSession {
   phys::Particles particles_;
   bool blood_enabled_ = true, fx_demo_ = false;
   int32_t water_level_ = 0x7fffffff;  // Q20.12, +Y down; none when max
-  void tick_scoring(phys::State before);
+  void tick_scoring(phys::State before, bool combo_before);
   phys::Scoring scoring_;
   int32_t base_stats_[5] = {}, applied_bonus_ = 0;
   std::vector<std::string> grind_names_;

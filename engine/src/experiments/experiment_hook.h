@@ -29,9 +29,13 @@
 #include <string>
 #include <vector>
 
+#include "camera_view.h"
 #include "physics/skater.h"
 
+struct ThpsVertex;
+
 namespace thps {
+class Character;
 class Package;
 class Renderer;
 class Scene;
@@ -40,12 +44,58 @@ class SkateSession;
 
 namespace thps::experiments {
 
+// One preloaded level slot in a multi-level pool (used by Portal mode so crossing a level-link
+// portal is instant and shows a live real-time view into the destination level).
+struct LevelSlot {
+  int id = 0;
+  std::string level_name;
+  const Scene* scene = nullptr;
+  Renderer* renderer = nullptr;
+  SkateSession* session = nullptr;   // P1's session in this level
+  SkateSession* session2 = nullptr;  // P2's session in this level (when 2P active)
+};
+
+// Lightweight ghost pose snapshot shared between GhostSim and VideoReplay (no GL/SDL).
+struct GhostSnapshot {
+  Vec3 pos{};
+  float body_mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  bool has_body_mat = false;
+  float yaw = 0.0f;
+  float flip_rad = 0.0f;
+  uint32_t anim_id = 0;
+  uint32_t anim_frame_idx = 0;
+  uint8_t state = 0;
+  float tint[3] = {0.15f, 0.95f, 1.0f};
+  float alpha = 0.56f;
+  size_t wave_id = 0;
+  size_t frame_idx = 0;
+};
+
 // What a hook can see and touch. Pointers are valid from init() until shutdown().
 struct Context {
   SkateSession* session = nullptr;
+  SkateSession* session2 = nullptr;   // non-null when 2-player split screen is active
+  const phys::Input* input2 = nullptr;  // P2's sampled input during fixed_tick when split screen is active
+  Character* character = nullptr;     // P1's loaded skinned skater (null in free-fly or when unavailable)
+  Character* character2 = nullptr;    // P2's loaded skinned skater (non-null once 2P split screen spawns P2)
+  int active_player = 0;              // 0 = P1 (or full screen), 1 = P2 viewport during render_overlay / draw
   Renderer* renderer = nullptr;
   const Package* package = nullptr;
   const Scene* scene = nullptr;
+  std::vector<LevelSlot>* level_slots = nullptr;  // non-null when multiple levels are preloaded (Portal mode)
+  int* player_slot = nullptr;                     // 2-element array: active LevelSlot index for P1 ([0]) and P2 ([1])
+  uint32_t level_slots_gen = 0;                   // incremented whenever a preloaded peer level changes
+  // Optional per-frame camera/clip/character overrides for experiments (e.g. Tonyverse gravity flip).
+  mutable bool has_camera_override = false;
+  mutable CamView camera_override{};
+  mutable bool has_clip_plane = false;
+  mutable float clip_plane[4] = {0, 0, 0, 1};
+  mutable std::function<void(int player_idx, ThpsVertex* verts, size_t count)> transform_character;
+  // Video Replay bridge: ghost poses recorded each tick & injected back during replay playback.
+  mutable std::vector<GhostSnapshot> ghost_snapshots;
+  bool replay_active = false;
+  const std::vector<GhostSnapshot>* replay_ghosts = nullptr;
+  Vec3 replay_cam_pos{0.0f, 0.0f, 0.0f};
   int viewport_w = 0, viewport_h = 0;
   uint64_t tick = 0;  // fixed ticks since the run started (not reset by R / respawn)
 };

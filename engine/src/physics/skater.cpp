@@ -138,12 +138,40 @@ void Skater::takeoff() {
 }
 
 void Skater::skate_off_ground() {
-  const bool from_ground = s.state == kGround;
+  const bool from_ground = s.state == kGround || s.state == kManual;
+  if (s.state == kManual) {
+    s.manual_type = 0;
+    s.balance = 0;
+    s.balance_vel = 0;
+  }
   s.state = kInAir;
   if (from_ground) {
     takeoff();
     s.tally_angles = 0;
     anim_start(14, 0x10000, std::max(0, anim_frames_of(14) - 1));  // air-neutral pose when rolling off an edge
+  }
+}
+
+void Skater::set_extended_moveset(bool on) {
+  cfg.extended_moveset = on;
+  if (!on) {
+    if (s.state == kManual || s.state == kWalking) {
+      s.state = kGround;
+      s.board_off = false;
+      anim_start(0, 0x10000, std::max(0, anim_frames_of(0) - 1));
+    }
+    s.manual_type = 0;
+    s.manual_queue = 0;
+    s.manual_time = 0;
+    s.manual_ticks = 0;
+    s.balance = 0;
+    s.balance_vel = 0;
+    s.revert_window_ticks = 0;
+    s.revert_timer = 0;
+    s.revert_visual_yaw = 0;
+    s.revert_from_vert = false;
+    s.walk_running = false;
+    s.walk_airborne = false;
   }
 }
 
@@ -164,6 +192,18 @@ void Skater::start_bail() {
   s.flip_speed = 0;
   s.blood_spawned = false;
   s.board_off = true;
+  s.manual_type = 0;
+  s.manual_queue = 0;
+  s.manual_time = 0;
+  s.manual_ticks = 0;
+  s.balance = 0;
+  s.balance_vel = 0;
+  s.revert_window_ticks = 0;
+  s.revert_timer = 0;
+  s.revert_visual_yaw = 0;
+  s.revert_from_vert = false;
+  s.walk_running = false;
+  s.walk_airborne = false;
   s.state = kInAir;
   anim_start(54, 0x10000, 29);
   s.bail_substate = vec_speed(s.vel) > 0x2D000 ? 1 : 6;
@@ -629,13 +669,13 @@ void Skater::step_steering() {
   s.pitch_delta = 0;
   const bool left = in.left, right = in.right;
   if (!left && !right) s.last_neutral_lr_clock = sim_clock;
-  if (s.state == kGround) {
+  if (s.state == kGround || s.state == kManual) {
     int32_t rate = 30720;
     if (cfg.truck_bonus == 1) rate = 10240;
     else if (cfg.truck_bonus == 3) rate = 15872;
     int32_t delta = (dt_scale * rate) >> 8;
     int32_t max_lean = 0x2D000;
-    if (in.down || in.analog_y >= 31) {
+    if (s.state == kGround && (in.down || in.analog_y >= 31)) {
       s.sharp_turn = true;
       delta *= 2;
       max_lean = 0x5A000;
@@ -736,7 +776,7 @@ void Skater::step_ollie() {
   const int32_t max_charge = 15 - (cfg.stats[0] + cfg.stats[2]) / 2;
   const bool airborne = s.state == kInAir || s.state == kOnInvisible || s.state == kInAirVertLock;
   if (in.ollie) {
-    if (s.state == kGround || s.state == kOnRail || s.state == kWallride) {
+    if (s.state == kGround || s.state == kOnRail || s.state == kWallride || s.state == kManual) {
       if (s.state == kGround && !s.crouched && !s.bailing) anim_start(8, 0x10000, 26);  // crouch, loops from frame 19
       else if (s.state == kGround && s.anim_id == 8 && s.anim_finished) anim_start(8, 0x10000, 26, 19);
       s.jump_strength = std::min(s.jump_strength + 1, max_charge);
@@ -790,14 +830,24 @@ void Skater::step_ollie() {
     }
     nollie_anim = true;
   }
-  if (!nollie_anim && (s.state == kGround || s.state == kOnRail)) anim_start(4, 0x10000, std::max(0, anim_frames_of(4) - 1));  // the ollie (off a rail too, grind spec 2c)
+  if (!nollie_anim && (s.state == kGround || s.state == kOnRail || s.state == kManual)) anim_start(4, 0x10000, std::max(0, anim_frames_of(4) - 1));  // the ollie (off a rail or manual too)
+  if (s.state == kManual) {
+    s.manual_type = 0;
+    s.balance = 0;
+    s.balance_vel = 0;
+  }
+  if (s.revert_timer > 0 || s.revert_window_ticks > 0) {
+    s.revert_timer = 0;
+    s.revert_window_ticks = 0;
+    s.revert_visual_yaw = 0;
+  }
   if (s.state == kOnInvisible) {
     // Released while riding the air wall (within 20 vblanks of reaching it): the ollie plays and the skater stays on the
     // wall (retail demoa frames 173-187: state 2 with the ollie clip). Dropping into free air here left the wall.
     anim_start(4, 0x10000, std::max(0, anim_frames_of(4) - 1));
     return;
   }
-  if (vert_lock && s.state == kGround) {
+  if (vert_lock && (s.state == kGround || s.state == kManual)) {
     s.vert_lock_tick = sim_clock;
     s.state = kInAirVertLock;
   } else {
@@ -855,6 +905,7 @@ void Skater::safety_floor_check() {
 void Skater::step_ground() {
   const Input& in = *in_;
   const bool on_inv = s.state == kOnInvisible;
+  const bool is_manual = s.state == kManual;
   integrate_pos();
 
   // 1. Forward motion sweep from old_pos to pos (min length 30 units, 100 when bailing).
@@ -883,7 +934,7 @@ void Skater::step_ground() {
           s.target_normal = narrow(n);
           s.same_normal_ticks = 0;
           orient_to_normal();
-          s.state = kGround;
+          if (!is_manual) s.state = kGround;
         } else {
           s.pos = s.old_pos;
           reflect_heading_vel(n, (vec_len_units(s.vel) >= 7 && dn_front > 2896) ? 200 : 0);
@@ -944,7 +995,12 @@ void Skater::step_ground() {
       anim_start(14, 0x10000, std::max(0, anim_frames_of(14) - 1));
       return;
     }
-    if (s.state == kGround) {
+    if (s.state == kGround || s.state == kManual) {
+      if (s.state == kManual) {
+        s.manual_type = 0;
+        s.balance = 0;
+        s.balance_vel = 0;
+      }
       takeoff();
       s.state = kOnInvisible;
       s.ground_snap_bonus = 20;
@@ -969,6 +1025,14 @@ void Skater::step_ground() {
       s.air_armed_for_grind = false;
       if (s.crouched) anim_start(25, 0x10000, std::max(0, anim_frames_of(25) - 1), 3);
       else anim_start(5, 0x10000, std::max(0, anim_frames_of(5) - 1));
+      if (cfg.extended_moveset) {
+        if (in.revert || (sim_clock - s.revert_press_clock <= 12)) {
+          start_revert(true);
+        } else {
+          s.revert_window_ticks = 8;
+          s.revert_from_vert = true;
+        }
+      }
     }
   }
   const bool now_inv = s.state == kOnInvisible;
@@ -1014,7 +1078,8 @@ void Skater::step_ground() {
     for (int i = 0; i < 3; ++i) fwd_vel[i] = fix_mul(fwd_dot, s.front[i]);
     int32_t k = 0;
     if (!s.over_max_speed) {
-      if (cfg.auto_kick) k = 8;
+      if (is_manual) k = 18;
+      else if (cfg.auto_kick) k = 8;
     } else {
       k = 82;
     }
@@ -1049,6 +1114,7 @@ void Skater::step_ground() {
     for (int i = 0; i < 3; ++i) s.vel[i] -= fix_mul(side_dot, s.right[i]);
   }
   if (!on_inv && !s.bailing) flip_to_velocity();
+  if (is_manual && s.state == kManual && !s.bailing) step_manual_balance();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1165,6 +1231,19 @@ void Skater::step_air() {
     else anim_start(5, 0x10000, std::max(0, anim_frames_of(5) - 1));
   }
   orient_to_normal();
+  if (cfg.extended_moveset && s.state == kGround && !s.bailing) {
+    const bool vert_landing = (h.flags2 & 0x0020) != 0;
+    if (vert_landing) {
+      if (in_->revert || (sim_clock - s.revert_press_clock <= 12)) {
+        start_revert(false);
+      } else {
+        s.revert_window_ticks = 8;
+        s.revert_from_vert = false;
+      }
+    } else if (s.manual_queue != 0 && (sim_clock - s.manual_queue_clock) <= 24) {
+      start_manual(s.manual_queue);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1619,6 +1698,346 @@ void Skater::rail_scan() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Extended moveset: Manual / Nose Manual, Quarter-Pipe Revert, Get Off Board (Walk / Run)
+
+void Skater::start_manual(uint8_t type) {
+  s.state = kManual;
+  s.manual_type = type;  // 1 = Manual (nose up, tail down), 2 = Nose Manual (nose down, tail up)
+  s.manual_entry_dir = (type == 1) ? 1 : 2;
+  s.manual_queue = 0;
+  s.manual_ticks = 0;
+  s.balance = 0;
+  s.balance_vel = 0;
+  s.balance_neutral_latch = false;
+  s.revert_timer = 0;
+  s.revert_window_ticks = 0;
+  s.revert_visual_yaw = 0;
+  s.crouched = false;
+  s.jump_pending = false;
+  s.jump_strength = 0;
+  const int32_t slot = (type == 2) ? 80 : 78;
+  events.push_back({ScoreEvent::Award, slot, 100});
+  const int32_t aid = (type == 2) ? 41 : 40;  // 41: nosegrind balance pose, 40: 5-0 balance pose
+  anim_start(aid, 0x10000, std::max(0, anim_frames_of(aid) - 1));
+}
+
+void Skater::start_revert(bool from_vert) {
+  s.revert_window_ticks = 0;
+  s.revert_timer = 16;          // ~0.53s combo-bridge window to chain into a Manual
+  s.revert_visual_yaw = 2048;   // 180 degrees smooth powerslide spin (2048 -> 0 over 8 ticks)
+  s.revert_from_vert = from_vert;
+  s.revert_press_clock = -1000;
+  s.stance_flags ^= 0x02;
+  events.push_back({ScoreEvent::Award, 81, 100});  // REVERT
+  sounds.push_back(2);                             // SoundKind::Revert -> brake screech
+}
+
+void Skater::step_dismount_toggle() {
+  if (s.dismount_cooldown > 0) --s.dismount_cooldown;
+  if (!cfg.extended_moveset || s.bailing) return;
+  const Input& in = *in_;
+  const bool chord_now = in.hold_spin_l && in.hold_spin_r;
+  const bool chord_prev = prev_in_.hold_spin_l && prev_in_.hold_spin_r;
+  if (!chord_now || chord_prev || s.dismount_cooldown > 0) return;
+
+  if (s.state == kWalking) {
+    // Remount skateboard carrying running/walking momentum cleanly.
+    s.state = s.walk_airborne ? kInAir : kGround;
+    s.board_off = false;
+    s.walk_running = false;
+    s.walk_airborne = false;
+    s.dismount_cooldown = 8;
+    s.target_normal = s.smoothed_normal = s.poly_normal = {0, -4096, 0};
+    s.same_normal_ticks = 0;
+    s.lean_angle = 0;
+    s.tap_spin = 0;
+    s.crouched = false;
+    s.jump_pending = false;
+    s.jump_strength = 0;
+    anim_start(0, 0x10000, std::max(0, anim_frames_of(0) - 1));
+    sounds.push_back(0);  // SoundKind::Ollie (board drop snap)
+  } else {
+    // Dismount skateboard into Walk/Run mode.
+    const bool was_air = s.state == kInAir || s.state == kOnInvisible || s.state == kInAirVertLock || s.state == kOnRail || s.state == kWallride;
+    s.on_rail_flag = false;
+    s.rail_candidate_valid = false;
+    s.doing_trick = false;
+    s.trick_flags = 0;
+    s.flip_count = 0;
+    s.flip_angle = 0;
+    s.flip_speed = 0;
+    s.manual_type = 0;
+    s.manual_queue = 0;
+    s.manual_time = 0;
+    s.manual_ticks = 0;
+    s.balance = 0;
+    s.balance_vel = 0;
+    s.revert_timer = 0;
+    s.revert_window_ticks = 0;
+    s.revert_visual_yaw = 0;
+    s.crouched = false;
+    s.jump_pending = false;
+    s.jump_strength = 0;
+    s.lean_angle = 0;
+    s.tap_spin = 0;
+    s.state = kWalking;
+    s.board_off = true;
+    s.walk_running = in.ollie;
+    s.walk_airborne = was_air;
+    s.dismount_cooldown = 8;
+    // Stand upright horizontally facing the skater's current XZ direction.
+    Vec3i f{s.front.x, 0, s.front.z};
+    if (iabs(f.x) < 128 && iabs(f.z) < 128) f = {0, 0, -4096};
+    else f = normalise_vec(f);
+    s.up = {0, -4096, 0};
+    s.right = normalise_vec(gte_cross(f, s.up, 12));
+    s.front = gte_cross(s.up, s.right, 12);
+    rebuild_rot_mat();
+    // Clamp horizontal speed smoothly to running speed on dismount.
+    const int32_t hspd = vec_speed({s.vel.x, 0, s.vel.z});
+    const int32_t cap = 50 << 12;
+    if (hspd > cap) {
+      s.vel.x = sdiv(wrap32(int64_t(s.vel.x) * (cap >> 12)), hspd >> 12);
+      s.vel.z = sdiv(wrap32(int64_t(s.vel.z) * (cap >> 12)), hspd >> 12);
+    }
+    anim_start(0, 0x10000, std::max(0, anim_frames_of(0) - 1));
+  }
+}
+
+void Skater::step_revert() {
+  if (!cfg.extended_moveset || s.bailing) return;
+  const Input& in = *in_;
+  const bool revert_pressed = in.revert && !prev_in_.revert;
+  if (revert_pressed) s.revert_press_clock = sim_clock;
+
+  if (s.revert_window_ticks > 0) {
+    if (s.state != kGround) {
+      s.revert_window_ticks = 0;
+    } else if (revert_pressed) {
+      start_revert(s.revert_from_vert);
+    } else {
+      --s.revert_window_ticks;
+    }
+  } else if (s.revert_timer > 0) {
+    if (s.state != kGround) {
+      s.revert_timer = 0;
+      s.revert_visual_yaw = 0;
+    } else {
+      --s.revert_timer;
+      if (s.revert_visual_yaw > 0) {
+        s.revert_visual_yaw = std::max(0, s.revert_visual_yaw - 256);
+        for (int i = 0; i < 3; ++i) s.vel[i] -= s.vel[i] >> 6;
+      }
+      if (s.manual_queue != 0 && (sim_clock - s.manual_queue_clock) <= 24) {
+        start_manual(s.manual_queue);
+      }
+    }
+  }
+}
+
+void Skater::step_manual_input() {
+  if (!cfg.extended_moveset || s.bailing || s.state == kWalking) return;
+  const Input& in = *in_;
+  const bool up = in.up || in.analog_y < -40;
+  const bool down = in.down || in.analog_y > 40;
+  const int32_t vdir = (up && !down) ? 1 : ((down && !up) ? 2 : 0);
+
+  uint8_t triggered = 0;
+  if (vdir != s.manual_vdir_now) {
+    s.manual_vdir_now = vdir;
+    if (vdir != 0) {
+      if (s.manual_vdir_latest != 0 && s.manual_vdir_latest != vdir && (sim_clock - s.manual_vdir_latest_clock) <= 24) {
+        // Up(1) -> Down(2) = Nose Manual (2: nose down, tail up)
+        // Down(2) -> Up(1) = Manual (1: nose up, tail down)
+        triggered = (s.manual_vdir_latest == 1 && vdir == 2) ? 2 : 1;
+      }
+      s.manual_vdir_latest = vdir;
+      s.manual_vdir_latest_clock = sim_clock;
+    }
+  }
+
+  if (s.manual_queue != 0 && sim_clock - s.manual_queue_clock > 24) s.manual_queue = 0;
+
+  if (triggered != 0) {
+    if ((s.state == kGround || s.state == kStopped) && s.revert_window_ticks == 0) {
+      start_manual(triggered);
+    } else if (s.state == kInAir || s.state == kOnInvisible || s.state == kInAirVertLock || s.state == kOnRail) {
+      s.manual_queue = triggered;
+      s.manual_queue_clock = sim_clock;
+    }
+  }
+}
+
+void Skater::step_manual_balance() {
+  const Input& in = *in_;
+  ++s.manual_time;
+  ++s.manual_ticks;
+
+  const int32_t aid = (s.manual_type == 2) ? 41 : 40;
+  if (s.anim_finished || s.anim_id != aid) {
+    anim_start(aid, 0x10000, std::max(0, anim_frames_of(aid) - 1));
+  }
+
+  // Hold bonus while balancing (matches grind feel).
+  events.push_back({ScoreEvent::HoldRaw, s.manual_type == 2 ? 80 : 78, 5});
+
+  // Balance meter: identical physics structure to grind balance, controlled with Up / Down.
+  const int32_t stat3 = cfg.stats[3];
+  s.balance += (s.balance / (stat3 * 3 + 28)) * (s.manual_time + 60) / 80;
+  s.balance += (s.balance_vel * (s.manual_time + 60)) / 80;
+  const bool up = in.up || in.analog_y < -40;
+  const bool down = in.down || in.analog_y > 40;
+  const int32_t cur_v = (up && !down) ? 1 : ((down && !up) ? 2 : 0);
+  if (cur_v == 0 || cur_v != s.manual_entry_dir) s.balance_neutral_latch = true;
+  if (up && s.balance_neutral_latch) s.balance_vel -= 20;
+  else if (down && s.balance_neutral_latch) s.balance_vel += 20;
+  else if (iabs(s.balance_vel) < 20 - stat3) {
+    const int32_t span = 80 - stat3 * 3;
+    s.balance_vel = rng.next(span) - span / 2;
+  }
+  if (iabs(s.balance) > 4000) {
+    start_bail();
+    return;
+  }
+
+  // Rolling to a near-stop sets all four wheels down cleanly and banks the combo.
+  if (s.manual_ticks >= 15 && vec_speed(s.vel) < 0x3000) {
+    s.manual_type = 0;
+    s.balance = 0;
+    s.balance_vel = 0;
+    s.state = kGround;
+    anim_start(0, 0x10000, std::max(0, anim_frames_of(0) - 1));
+  }
+}
+
+void Skater::step_walking() {
+  const Input& in = *in_;
+  s.board_off = true;
+  s.rail_time = 0;
+  s.manual_time = 0;
+  s.balance = 0;
+  s.balance_vel = 0;
+
+  const bool running = in.ollie;
+  s.walk_running = running;
+
+  // Nimble turning on foot (Left/Right or left stick X).
+  const int32_t turn_rate = running ? 110 : 95;
+  int32_t yaw_step = 0;
+  if (in.left) yaw_step = -turn_rate;
+  else if (in.right) yaw_step = turn_rate;
+  else if (in.analog_x != 0) yaw_step = (in.analog_x * turn_rate) / 127;
+
+  Vec3i f{s.front.x, 0, s.front.z};
+  if (iabs(f.x) < 128 && iabs(f.z) < 128) f = {0, 0, -4096};
+  else f = normalise_vec(f);
+  if (yaw_step != 0) {
+    const Mat3 ry = rot_matrix_yxz(0, ((yaw_step * dt_scale) >> 8) & 4095, 0);
+    f = normalise_vec({vec_dot(row(ry, 0), f), 0, vec_dot(row(ry, 2), f)});
+  }
+  s.up = {0, -4096, 0};
+  s.right = normalise_vec(gte_cross(f, s.up, 12));
+  s.front = gte_cross(s.up, s.right, 12);
+  rebuild_rot_mat();
+
+  // Walk / Run speed along -front (forward) or +front (backward).
+  int32_t fwd_in = 0;
+  if (in.up) fwd_in = 127;
+  else if (in.down) fwd_in = -127;
+  else if (in.analog_y != 0) fwd_in = -in.analog_y;
+
+  const int32_t max_spd = (fwd_in >= 0) ? (running ? (50 << 12) : (24 << 12)) : (running ? (28 << 12) : (16 << 12));
+  const int32_t target_mag = (fwd_in * max_spd) / 127;
+  const int32_t tx = fix_mul(-s.front.x, target_mag);
+  const int32_t tz = fix_mul(-s.front.z, target_mag);
+
+  if (fwd_in != 0) {
+    s.vel.x += ((tx - s.vel.x) * 2) / 5;
+    s.vel.z += ((tz - s.vel.z) * 2) / 5;
+  } else {
+    s.vel.x /= 2;
+    s.vel.z /= 2;
+    if (iabs(s.vel.x) < 256) s.vel.x = 0;
+    if (iabs(s.vel.z) < 256) s.vel.z = 0;
+  }
+
+  integrate_pos();
+
+  // Forward wall collision (slide cleanly along steep walls).
+  {
+    const Vec3i mv = s.pos - s.old_pos;
+    const int32_t spd = vec_speed({mv.x, 0, mv.z});
+    if (spd > 1024) {
+      const int32_t min_units = 24;
+      Vec3i end{s.pos.x, s.old_pos.y, s.pos.z};
+      if (spd < (min_units << 12)) {
+        const int32_t d = std::max(spd, 2048);
+        end.x = s.old_pos.x + ((mv.x * min_units / d) << 12);
+        end.z = s.old_pos.z + ((mv.z * min_units / d) << 12);
+      }
+      Hit h;
+      const Vec3i probe_a{s.old_pos.x, s.old_pos.y - (10 << 12), s.old_pos.z};
+      const Vec3i probe_b{end.x, s.old_pos.y - (10 << 12), end.z};
+      if (probe(probe_a, probe_b, true, &h) && -h.normal.y < 1600) {
+        const Vec3i wn = normalise_vec({h.normal.x, 0, h.normal.z});
+        const int32_t into = vec_dot({s.vel.x, 0, s.vel.z}, wn);
+        if (into < 0) {
+          s.vel.x -= fix_mul(wn.x, into);
+          s.vel.z -= fix_mul(wn.z, into);
+        }
+        s.pos.x = s.old_pos.x + ((s.vel.x * dt_scale) >> 8);
+        s.pos.z = s.old_pos.z + ((s.vel.z * dt_scale) >> 8);
+      }
+    }
+  }
+
+  // Lateral wall keep-out probes.
+  for (int side : {-1, 1}) {
+    const Vec3i st = s.pos + Vec3i{0, -25 << 12, 0};
+    const Vec3i en = st + raw_mul(s.right, side * 12);
+    Hit h;
+    if (probe(st, en, true, &h) && -h.normal.y < 1600) {
+      s.pos.x = s.old_pos.x + fix_mul(h.normal.x, 8 << 12);
+      s.pos.z = s.old_pos.z + fix_mul(h.normal.z, 8 << 12);
+    }
+  }
+
+  // Downward floor probe (walk over floors, stairs, and ramps; fall smoothly off ledges).
+  {
+    Hit fh;
+    const Vec3i st = s.pos + Vec3i{0, -60 << 12, 0};
+    const Vec3i en = st + Vec3i{0, 200 << 12, 0};
+    const int32_t max_snap = s.walk_airborne ? 96 : 120;
+    if (probe(st, en, true, &fh) && fh.dist <= max_snap && -fh.normal.y >= 1600 && !fh.air()) {
+      s.pos.y = fh.point.y - (30 << 12);
+      s.vel.y = 0;
+      s.walk_airborne = false;
+      s.terrain_id = static_cast<uint8_t>(fh.terrain());
+    } else {
+      s.walk_airborne = true;
+      s.acc.y += 13000;
+    }
+  }
+
+  // Walk / Run animation cycle.
+  const int32_t hspd = vec_speed({s.vel.x, 0, s.vel.z});
+  if (hspd > 0x4000) {
+    const int32_t stride_spd = running ? 0x1C000 : 0x10000;
+    const int32_t end_f = std::min(26, std::max(0, anim_frames_of(3) - 1));
+    const int32_t start_f = std::min(6, end_f);
+    if (s.anim_id != 3 || s.anim_finished) {
+      anim_start(3, stride_spd, end_f, start_f);
+    } else {
+      s.anim_speed = stride_spd;
+    }
+  } else {
+    if (s.anim_id != 0 || s.anim_finished) {
+      anim_start(0, 0x10000, std::max(0, anim_frames_of(0) - 1));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 
 void Skater::tick(const Input& in, const World& w) {
   in_ = &in;
@@ -1630,6 +2049,24 @@ void Skater::tick(const Input& in, const World& w) {
   if (s.bailing) step_bail();
   s.rail_best_dist = 100;
 
+  step_dismount_toggle();
+  if (s.state == kWalking) {
+    s.prev_vel = s.vel;
+    s.acc = {};
+    s.spin_delta = 0;
+    s.old_state = s.state;
+    s.old_rot_mat = s.rot_mat;
+    s.prev_old_pos = s.old_pos;
+    s.old_pos = s.pos;
+    s.turn_lock_vec = {};
+    safety_floor_check();
+    step_walking();
+    for (int i = 0; i < 3; ++i) s.vel[i] += (s.acc[i] * dt_scale) >> 8;
+    prev_in_ = in;
+    sim_clock += (dt_scale * 2) >> 8;
+    return;
+  }
+
   // step_physics
   s.ground_snap_bonus = std::max(0, s.ground_snap_bonus - 5);
   if ((in.up || in.analog_y < -40) && !in.left && !in.right && in.analog_x == 0) {
@@ -1638,6 +2075,10 @@ void Skater::tick(const Input& in, const World& w) {
     s.up_hold_start = 0;
   }
   s.prev_vel = s.vel;
+  if (cfg.extended_moveset && !s.bailing) {
+    step_revert();
+    step_manual_input();
+  }
   step_steering();
   s.acc = {};
   if (!s.bailing) {  // bailing locks jump, tricks, grinding and braking (spec 3.5)
@@ -1661,8 +2102,13 @@ void Skater::tick(const Input& in, const World& w) {
   switch (s.state) {
     case kGround:
       s.rail_time = 0;
+      if (s.revert_timer == 0 && s.revert_window_ticks == 0) s.manual_time = 0;
       s.balance = 0;
       s.balance_vel = 0;
+      step_ground();
+      break;
+    case kManual:
+      s.rail_time = 0;
       step_ground();
       break;
     case kStopped:

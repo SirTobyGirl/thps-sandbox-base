@@ -1,6 +1,6 @@
 // OpenGL ES 3.0 renderer for static level geometry (PS1 transparency rules, no fog).
 #pragma once
-#include <GLES3/gl3.h>
+#include "gl_api.h"
 
 #include <functional>
 #include <span>
@@ -23,9 +23,11 @@ struct RenderSettings {
   float fog_rgb[3] = {0, 0, 0};
   // Debug overlay: grind rails, spawn marker, pickups and effect emitters from the `.TRG`.
   bool overlay = false;
-  // Portal views (ADR-085): only the level, clipped to the half-space dot(clip_plane, (world, 1)) >= 0 by a fragment-shader
-  // discard. The default plane (0, 0, 0, 1) keeps everything.
+  // Portal views (ADR-085): only the level (plus optional characters when `include_characters` is true), clipped to
+  // the half-space dot(clip_plane, (world, 1)) >= 0 by a fragment-shader discard. The default plane (0, 0, 0, 1) keeps everything.
   bool scene_only = false;
+  bool include_characters = false;
+  bool flip_winding = false;  // mirror passes (det < 0): draw front faces with GL_CCW
   float clip_plane[4] = {0, 0, 0, 1};
 };
 
@@ -49,11 +51,24 @@ class Renderer {
   // A skinned character (ADR-033): upload its rest mesh/textures once, then stream posed world-space
   // vertices every frame; it is drawn with the level shader after the level.
   bool upload_character(const Scene& mesh, std::string* err);
+  struct CustomTexture {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgba;  // RGBA8, row-major, top row first
+  };
+  struct CustomMesh {
+    std::vector<ThpsVertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<ThpsBatch> batches;
+    std::vector<CustomTexture> textures;
+  };
+  // Replaces the active character's GPU mesh/textures with a custom procedural or modified mesh.
+  bool upload_character_mesh(const CustomMesh& mesh, std::string* err);
   void set_character_vertices(std::span<const ThpsVertex> v);
   void clear_character() { char_on_ = false; }
   // A second skinned mesh drawn once per instance (enemies, ADR-048): upload its rest mesh once, then set the posed
   // world-space vertices of every instance each frame.
   bool upload_enemy_mesh(const Scene& mesh, std::string* err);
+  bool upload_enemy_custom_mesh(const CustomMesh& mesh, std::string* err);
   void set_enemy_instances(std::vector<std::vector<ThpsVertex>> inst) { enemy_inst_ = std::move(inst); }
   // Gameplay particles (sparks, dust, blood, ripples), drawn with the skater marker.
   void set_fx(std::vector<FxLine> fx) { fx_ = std::move(fx); }
@@ -65,6 +80,10 @@ class Renderer {
   void set_overlay_text(const std::vector<std::string>& lines, int scale = 2, int panel = 0);
   // Draws only the text panels / HUD image (no level): the frontend menu screens.
   void draw_overlays_only() { draw_overlay_text(); }
+  // Draws a single text panel (0..3) into the current viewport (used for full-screen pause menu over split screen).
+  void draw_panel_only(int panel) {
+    if (panel >= 0 && panel < 4) draw_text_panel(text_[panel], panel);
+  }
   void release();
 
  private:
@@ -78,6 +97,7 @@ class Renderer {
   void draw_batches(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool opaque_pass, int pass_mode);
   void bind_batch(const ThpsBatch& b, const std::vector<GLuint>& tex);
   void draw_character();
+  void release_char_slot();
   struct CharState {
     GLuint vao = 0, vbo = 0, ibo = 0;
     std::vector<GLuint> textures;

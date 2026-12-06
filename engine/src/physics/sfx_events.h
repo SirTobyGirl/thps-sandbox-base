@@ -20,7 +20,7 @@ class SfxSink {
 };
 
 // Sound-relevant happenings raised by the skater step (drained by the session like score events).
-enum class SoundKind : uint8_t { Ollie, OllieOffMetalRail };
+enum class SoundKind : uint8_t { Ollie, OllieOffMetalRail, Revert };
 
 // Effect ids of the spec's event table.
 namespace sfx {

@@ -124,6 +124,30 @@ int main() {
     o.play(2, 8192);
     o.render(buf.data(), 100);
     CHECK(buf[2 * 99] > 3 * 4000 || buf[2 * 99] == 32767);
+
+    // Output scale 50% halves rendered amplitude cleanly; mute produces exact silence while still advancing voices.
+    Mixer full(&bank, 12), half(&bank, 12), muted(&bank, 12);
+    half.set_output_scale_pct(50);
+    muted.set_output_scale_pct(50);
+    muted.set_muted(true);
+    CHECK_EQ(half.output_scale_pct(), 50);
+    CHECK(muted.is_muted());
+    full.play(0, 8192);
+    half.play(0, 8192);
+    muted.play(2, 8192);
+    std::vector<int16_t> bf(2 * 200), bh(2 * 200), bm(2 * 20000);
+    full.render(bf.data(), 200);
+    half.render(bh.data(), 200);
+    CHECK(bf[2 * 100] > 3000);
+    CHECK_EQ(bh[2 * 100], bf[2 * 100] / 2);
+    CHECK_EQ(bh[2 * 100 + 1], bf[2 * 100 + 1] / 2);
+    muted.render(bm.data(), 20000);
+    bool any_nonzero = false;
+    for (int16_t s : bm) any_nonzero |= (s != 0);
+    CHECK(!any_nonzero);
+    CHECK_EQ(muted.busy_mask(), 0);  // one-shot expired cleanly even while muted
+    muted.set_muted(false);
+    CHECK(!muted.is_muted());
   }
 
   // Real data (optional): the THPS1 package.

@@ -48,6 +48,26 @@ int32_t spu_pitch(int note, int center, int shift) {
 
 void Mixer::set_sfx_volume(int v) { master_ = std::clamp(v, 0, 12) * 1365; }
 
+void Mixer::set_output_scale_pct(int pct) {
+  std::lock_guard<std::mutex> l(m_);
+  output_scale_pct_ = std::clamp(pct, 0, 200);
+}
+
+int Mixer::output_scale_pct() const {
+  std::lock_guard<std::mutex> l(m_);
+  return output_scale_pct_;
+}
+
+void Mixer::set_muted(bool muted) {
+  std::lock_guard<std::mutex> l(m_);
+  muted_ = muted;
+}
+
+bool Mixer::is_muted() const {
+  std::lock_guard<std::mutex> l(m_);
+  return muted_;
+}
+
 uint32_t Mixer::busy() const {
   uint32_t m = 0;
   for (int i = 0; i < kVoices; ++i)
@@ -171,8 +191,19 @@ void Mixer::render(int16_t* out, int frames) {
         else v.phase = Phase::Off;
       }
     }
-    out[2 * f] = static_cast<int16_t>(std::clamp(l, -32768, 32767));
-    out[2 * f + 1] = static_cast<int16_t>(std::clamp(r, -32768, 32767));
+    if (muted_ || output_scale_pct_ == 0) {
+      out[2 * f] = 0;
+      out[2 * f + 1] = 0;
+    } else {
+      int32_t cl = std::clamp(l, -32768, 32767);
+      int32_t cr = std::clamp(r, -32768, 32767);
+      if (output_scale_pct_ != 100) {
+        cl = std::clamp((cl * output_scale_pct_) / 100, -32768, 32767);
+        cr = std::clamp((cr * output_scale_pct_) / 100, -32768, 32767);
+      }
+      out[2 * f] = static_cast<int16_t>(cl);
+      out[2 * f + 1] = static_cast<int16_t>(cr);
+    }
   }
 }
 

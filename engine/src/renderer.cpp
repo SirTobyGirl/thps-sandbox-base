@@ -321,30 +321,49 @@ void Renderer::draw_batches(const std::vector<ThpsBatch>& batches, const std::ve
 }
 
 void Renderer::draw(const Mat4& view_proj, const RenderSettings& st) {
-  if (!ready_) return;
+  if (!program_) return;
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glEnable(GL_CULL_FACE);
   glCullFace(GL_BACK);
-  glFrontFace(GL_CW);  // PS1 front faces are clockwise in Y-up screen space (see scene.rs)
+  glFrontFace(st.flip_winding ? GL_CCW : GL_CW);  // PS1 front faces are CW (CCW under Y-mirror)
   glUseProgram(program_);
   glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, view_proj.m);
   glUniform1i(u_tex_, 0);
   glUniform3f(u_fog_, st.fog ? 1.0f : 0.0f, st.fog_near, st.fog_far);
   glUniform3f(u_fog_color_, st.fog_rgb[0], st.fog_rgb[1], st.fog_rgb[2]);
   glUniform4f(u_clip_, st.clip_plane[0], st.clip_plane[1], st.clip_plane[2], st.clip_plane[3]);
-  glBindVertexArray(vao_);
-  glDisable(GL_BLEND);
-  glDepthMask(GL_TRUE);
-  draw_batches(batches_, textures_, true, 0);   // opaque faces
-  draw_batches(batches_, textures_, false, 1);  // semi-transparent faces: STP-clear texels draw opaque
-  glDepthMask(GL_FALSE);
-  draw_batches(batches_, textures_, false, 2);  // semi-transparent faces: STP texels blend
-  glDepthMask(GL_TRUE);
-  glDisable(GL_BLEND);
-  glBindVertexArray(0);
-  glBindSampler(0, 0);
-  if (st.scene_only) return;  // a portal view: the level only
+  if (ready_) {
+    glBindVertexArray(vao_);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    draw_batches(batches_, textures_, true, 0);   // opaque faces
+    draw_batches(batches_, textures_, false, 1);  // semi-transparent faces: STP-clear texels draw opaque
+    glDepthMask(GL_FALSE);
+    draw_batches(batches_, textures_, false, 2);  // semi-transparent faces: STP texels blend
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    glBindSampler(0, 0);
+  }
+  if (st.scene_only) {
+    if (st.include_characters) {
+      if (char_on_) draw_character();
+      if (enemy_.on) {
+        for (const auto& inst : enemy_inst_) {
+          if (inst.size() != enemy_.count) continue;
+          swap_char(enemy_);
+          glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+          glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(inst.size() * sizeof(ThpsVertex)), inst.data());
+          draw_character();
+          swap_char(enemy_);
+        }
+      }
+    }
+    return;  // a portal view: level (+ characters when requested), no overlays or nested post_scene
+  }
+  // Main pass characters are never clipped by level-plane cuts (e.g. Tonyverse ceiling clip); portal views clip above.
+  glUniform4f(u_clip_, 0.0f, 0.0f, 0.0f, 1.0f);
   if (char_on_) draw_character();
   if (enemy_.on) {
     for (const auto& inst : enemy_inst_) {
@@ -362,11 +381,24 @@ void Renderer::draw(const Mat4& view_proj, const RenderSettings& st) {
   draw_overlay_text();
 }
 
+void Renderer::release_char_slot() {
+  if (!char_textures_.empty()) glDeleteTextures(static_cast<GLsizei>(char_textures_.size()), char_textures_.data());
+  if (char_vbo_) glDeleteBuffers(1, &char_vbo_);
+  if (char_ibo_) glDeleteBuffers(1, &char_ibo_);
+  if (char_vao_) glDeleteVertexArrays(1, &char_vao_);
+  char_textures_.clear();
+  char_batches_.clear();
+  char_vao_ = char_vbo_ = char_ibo_ = 0;
+  char_vertex_count_ = 0;
+  char_on_ = false;
+}
+
 bool Renderer::upload_character(const Scene& mesh, std::string* err) {
   if (!program_) {
     if (err) *err = "renderer not initialised";
     return false;
   }
+  release_char_slot();
   glGenVertexArrays(1, &char_vao_);
   glBindVertexArray(char_vao_);
   glGenBuffers(1, &char_vbo_);
@@ -402,6 +434,46 @@ bool Renderer::upload_character(const Scene& mesh, std::string* err) {
   return glGetError() == GL_NO_ERROR;
 }
 
+bool Renderer::upload_character_mesh(const CustomMesh& mesh, std::string* err) {
+  if (!program_) {
+    if (err) *err = "renderer not initialised";
+    return false;
+  }
+  release_char_slot();
+  glGenVertexArrays(1, &char_vao_);
+  glBindVertexArray(char_vao_);
+  glGenBuffers(1, &char_vbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(ThpsVertex)), mesh.vertices.data(), GL_STREAM_DRAW);
+  const GLsizei stride = sizeof(ThpsVertex);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, pos)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, uv)));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<void*>(offsetof(ThpsVertex, rgba)));
+  glGenBuffers(1, &char_ibo_);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, char_ibo_);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(uint32_t)), mesh.indices.data(), GL_STATIC_DRAW);
+  glBindVertexArray(0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  for (const CustomTexture& tex : mesh.textures) {
+    if (tex.width == 0 || tex.height == 0 || tex.rgba.size() < static_cast<size_t>(tex.width) * tex.height * 4) {
+      if (err) *err = "invalid custom character texture";
+      return false;
+    }
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(tex.width), static_cast<GLsizei>(tex.height), 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.rgba.data());
+    char_textures_.push_back(t);
+  }
+  char_batches_ = mesh.batches;
+  char_vertex_count_ = mesh.vertices.size();
+  char_on_ = !mesh.vertices.empty() && !mesh.indices.empty();
+  return glGetError() == GL_NO_ERROR;
+}
+
 void Renderer::update_level_vertices(std::span<const ThpsVertex> v) {
   if (!vbo_ || v.empty()) return;
   glBindBuffer(GL_ARRAY_BUFFER, vbo_);
@@ -424,10 +496,19 @@ void Renderer::swap_char(CharState& s) {
 
 bool Renderer::upload_enemy_mesh(const Scene& mesh, std::string* err) {
   CharState keep;
-  swap_char(keep);  // stash the current character, upload into a clean slot, then move it to the enemy state
-  char_vao_ = char_vbo_ = char_ibo_ = 0;
-  char_textures_.clear(); char_batches_.clear(); char_vertex_count_ = 0; char_on_ = false;
+  swap_char(keep);  // stash the current character, replace enemy slot cleanly, then restore
+  swap_char(enemy_);
   const bool ok = upload_character(mesh, err);
+  swap_char(enemy_);
+  swap_char(keep);
+  return ok;
+}
+
+bool Renderer::upload_enemy_custom_mesh(const CustomMesh& mesh, std::string* err) {
+  CharState keep;
+  swap_char(keep);
+  swap_char(enemy_);
+  const bool ok = upload_character_mesh(mesh, err);
   swap_char(enemy_);
   swap_char(keep);
   return ok;

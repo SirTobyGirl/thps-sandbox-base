@@ -1181,6 +1181,18 @@ size_t thps_audio_sfx_voices(const struct ThpsAudio *a,
  */
 void thps_audio_free(struct ThpsAudio *a);
 
+/**
+ * Packs a user-supplied disc image (`.bin`, `.cue`, `.img`, `.iso`) into `<out_dir>/<stem>.thpkg`.
+ * Writes the resulting `.thpkg` path (NUL-terminated) into `out_path` (`out_path_cap` bytes) when non-null.
+ *
+ * # Safety
+ * `disc_path` and `out_dir` must be valid NUL-terminated UTF-8 strings; `out_path` (if non-null) must be writable for `out_path_cap` bytes.
+ */
+int32_t thps_pack_disc(const char *disc_path,
+                       const char *out_dir,
+                       char *out_path,
+                       size_t out_path_cap);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

@@ -203,6 +203,7 @@ bool SkateSession::init(const Package& pkg, const Scene& scene, const std::vecto
   thps_phys_truck_turn(phys_, truck);
   skater_.cfg.truck_bonus = truck[0];
   skater_.cfg.auto_kick = true;
+  skater_.cfg.extended_moveset = true;
   skater_.apply_stats();
 
   const ThpsLevelInfo& li = scene.level();
@@ -432,7 +433,10 @@ void SkateSession::build_cam_skater(phys::CamSkater* out) const {
   out->front = s.front;
   out->up = s.up;
   switch (s.state) {
-    case phys::kStopped: out->state = 0; break;
+    case phys::kStopped:
+    case phys::kManual:
+    case phys::kWalking:
+      out->state = 0; break;
     default: out->state = s.state; break;
   }
   out->bailing = s.bailing;
@@ -486,6 +490,8 @@ std::string SkateSession::trick_name() const {
     return static_cast<size_t>(st.grind_dir) < grind_names_.size() ? grind_names_[st.grind_dir] : std::string();
   }
   if (st.state == phys::kWallride) return "WALL RIDE";
+  if (st.state == phys::kManual) return st.manual_type == 2 ? "NOSE MANUAL" : "MANUAL";
+  if (st.revert_timer > 0) return "REVERT";
   if (st.bailing) return "BAIL";
   if (st.trick_id >= 0 && st.doing_trick && st.trick_id < static_cast<int32_t>(t.size())) return t[st.trick_id].name;
   return {};
@@ -510,6 +516,8 @@ std::vector<std::string> SkateSession::combo_names_impl(bool brackets) const {
     else if (slot == 77) name = gap_label_[i].empty() ? std::string("GAP") : (brackets ? "[" + gap_label_[i] + "]" : gap_label_[i]);
     else if (slot == 78) name = "MANUAL";
     else if (slot == 79) name = "HANDPLANT";
+    else if (slot == 80) name = "NOSE MANUAL";
+    else if (slot == 81) name = "REVERT";
     if (!name.empty()) out.push_back(std::move(name));
   }
   return out;
@@ -534,6 +542,10 @@ HudData SkateSession::hud_data() const {
   d.letters = letters_;
   d.spins_180 = spins;
   d.trick_names = combo_names_impl(true);  // gap names in [..] draw blue
+  if (skater_.s.state == phys::kOnRail || skater_.s.state == phys::kManual) {
+    d.balance_active = true;
+    d.balance = skater_.s.balance;
+  }
   return d;
 }
 
@@ -564,6 +576,9 @@ std::vector<std::string> SkateSession::hud_lines() const {
     line += name;
   }
   if (!line.empty()) v.push_back(line.substr(0, 60));
+  if (skater_.s.state == phys::kWalking) {
+    v.push_back(skater_.s.walk_running ? "OFF BOARD: RUNNING" : "OFF BOARD: WALKING");
+  }
   if (letters_) {
     std::string l = "SKATE ";
     const char* ch = "SKATE";
@@ -573,15 +588,18 @@ std::vector<std::string> SkateSession::hud_lines() const {
   return v;
 }
 
-void SkateSession::tick_scoring(phys::State before) {
+namespace {
+bool is_combo_state(const phys::SkaterState& st) {
+  return st.state == phys::kInAir || st.state == phys::kOnInvisible || st.state == phys::kInAirVertLock ||
+         st.state == phys::kOnRail || st.state == phys::kWallride || st.state == phys::kHandplant ||
+         st.state == phys::kManual || st.revert_timer > 0 || st.revert_window_ticks > 0;
+}
+}  // namespace
+
+void SkateSession::tick_scoring(phys::State before, bool combo_before) {
   const auto& s = skater_.s;
-  // A combo runs from leaving the ground until the next landing, through rails, wallrides and handplants too.
-  auto combo_state = [](phys::State st) {
-    return st == phys::kInAir || st == phys::kOnInvisible || st == phys::kInAirVertLock || st == phys::kOnRail || st == phys::kWallride ||
-           st == phys::kHandplant;
-  };
-  const bool was_air = combo_state(before);
-  const bool is_air = combo_state(s.state);
+  // A combo runs from leaving the ground until the next landing, through rails, wallrides, handplants, manuals, and reverts.
+  const bool is_air = is_combo_state(s);
   for (const phys::ScoreEvent& e : skater_.events) {
     switch (e.kind) {
       case phys::ScoreEvent::Award: scoring_.award(e.slot, e.value); break;
@@ -611,8 +629,12 @@ void SkateSession::tick_scoring(phys::State before) {
   }
   was_bailing_ = s.bailing;
   if (!s.bailing) {
-    if (!was_air && is_air) scoring_.takeoff();
-    if (was_air && !is_air && (s.state == phys::kGround || s.state == phys::kStopped)) scoring_.land(before == phys::kOnInvisible);
+    if (!combo_before && is_air) scoring_.takeoff();
+    if (combo_before && !is_air && (s.state == phys::kGround || s.state == phys::kStopped || s.state == phys::kWalking)) {
+      const bool from_vert = (before == phys::kOnInvisible) || s.revert_from_vert;
+      scoring_.land(from_vert);
+      skater_.s.revert_from_vert = false;
+    }
   }
   scoring_.tick();
   scoring_.roll_total();  // one render frame per logic tick
@@ -623,13 +645,14 @@ void SkateSession::tick_scoring(phys::State before) {
 
 void SkateSession::tick(const phys::Input& in) {
   const phys::State state_before = skater_.s.state;
+  const bool combo_before = is_combo_state(skater_.s);
   const bool blood_before = skater_.s.blood_spawned;
   const bool prev_ready = skater_.s.air_trick_ready, prev_bailing = skater_.s.bailing;
   phys::World w{&world_, &rails_};
   skater_.tick(in, w);
   sweep_triggers(skater_.s.old_pos, skater_.s.pos);
   tick_pickups();
-  tick_scoring(state_before);
+  tick_scoring(state_before, combo_before);
   if (skater_.s.state == phys::kGround) gaps_.on_ground();
   if (skater_.s.bailing && !prev_bailing) gaps_.on_bail();
   if (skater_.s.state == phys::kOnRail) { gaps_.on_rail(); process_gap_awards(); }
@@ -672,7 +695,7 @@ void SkateSession::tick_particles(bool blood_before) {
                               (skater_.cfg.combo_id == 0x2000 || skater_.cfg.combo_id == 0x5000 || skater_.cfg.combo_id == 0x6000);
     if (!special_anim) particles_.spawn_grind_sparks(rng, s.pos, heading);
   }
-  if (s.state == phys::kGround || s.state == phys::kOnInvisible) {
+  if (s.state == phys::kGround || s.state == phys::kOnInvisible || s.state == phys::kManual) {
     phys::DustParams d;
     d.pos = s.pos; d.vel = s.vel; d.heading = heading; d.terrain = s.terrain_id; d.speed = phys::vec_speed(s.vel);
     particles_.spawn_terrain_dust(rng, d);
@@ -758,7 +781,39 @@ Vec3 SkateSession::heading() const {
   return l > 1.0f ? Vec3{h.x / l, 0, h.z / l} : Vec3{0, 0, 1};
 }
 
-bool SkateSession::body_matrix(float out[9]) const { return body_matrix_of(skater_.s.up, skater_.s.front, out); }
+bool SkateSession::body_matrix(float out[9]) const {
+  if (!body_matrix_of(skater_.s.up, skater_.s.front, out)) return false;
+  const auto& s = skater_.s;
+  // Revert: smooth 180-degree visual powerslide spin around the skater's up axis.
+  if (s.revert_visual_yaw != 0) {
+    const float yaw = static_cast<float>(s.revert_visual_yaw) * (6.28318530718f / 4096.0f);
+    const float cy = std::cos(yaw), sy = std::sin(yaw);
+    for (int r = 0; r < 3; ++r) {
+      const float x = out[r * 3 + 0];
+      const float z = out[r * 3 + 2];
+      out[r * 3 + 0] = x * cy + z * sy;
+      out[r * 3 + 2] = -x * sy + z * cy;
+    }
+  }
+  // Visual pitch for Manual (nose up, tail down -> +p), Nose Manual (nose down, tail up -> -p), and Running lean.
+  float pitch = 0.0f;
+  if (s.state == phys::kManual) {
+    const float bal_rad = (static_cast<float>(s.balance) / 4096.0f) * 0.14f;
+    pitch = (s.manual_type == 2 ? -0.30f : 0.30f) - bal_rad;
+  } else if (s.state == phys::kWalking && s.walk_running && phys::vec_speed({s.vel.x, 0, s.vel.z}) > 0x4000) {
+    pitch = -0.16f;
+  }
+  if (pitch != 0.0f) {
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
+    for (int r = 0; r < 3; ++r) {
+      const float u = out[r * 3 + 1];
+      const float z = out[r * 3 + 2];
+      out[r * 3 + 1] = u * cp + z * sp;
+      out[r * 3 + 2] = -u * sp + z * cp;
+    }
+  }
+  return true;
+}
 
 bool SkateSession::body_matrix_of(phys::Vec3i up_q, phys::Vec3i front_q, float out[9]) {
   auto yup = [](phys::Vec3i v) { return Vec3{static_cast<float>(v.x) / 4096.0f, -static_cast<float>(v.y) / 4096.0f, static_cast<float>(v.z) / 4096.0f}; };
@@ -781,11 +836,13 @@ bool SkateSession::body_matrix_of(phys::Vec3i up_q, phys::Vec3i front_q, float o
 
 const char* SkateSession::state_name() const {
   switch (skater_.s.state) {
-    case phys::kGround: return "ground";
+    case phys::kGround: return skater_.s.revert_timer > 0 ? "REVERT" : "ground";
     case phys::kInAir: return "air";
     case phys::kOnInvisible: return "qp-face";
     case phys::kInAirVertLock: return "air (vert)";
     case phys::kOnRail: return "GRIND";
+    case phys::kManual: return skater_.s.manual_type == 2 ? "NOSE MANUAL" : "MANUAL";
+    case phys::kWalking: return skater_.s.walk_running ? "RUN" : "WALK";
     case phys::kStopped: return "stopped";
     default: return "other";
   }

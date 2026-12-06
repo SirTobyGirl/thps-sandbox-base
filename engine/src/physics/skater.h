@@ -12,7 +12,8 @@ namespace thps::phys {
 
 enum State : uint8_t {
   kGround = 0, kInAir = 1, kOnInvisible = 2, kInAirVertLock = 3, kOnRail = 4,
-  kWallride = 5, kFootplant = 6, kStopped = 7, kHandplant = 8
+  kWallride = 5, kFootplant = 6, kStopped = 7, kHandplant = 8,
+  kManual = 9, kWalking = 10
 };
 
 struct Input {
@@ -24,6 +25,7 @@ struct Input {
   bool sp_punch = false, sp_kick = false, sp_web = false, sp_swing = false, sp_zip = false, sp_dodge = false;  // Spider-Man's extra buttons (ADR-049)
   bool sp_board_swing = false, sp_board_zip = false;  // blended: web swing / zip straight off the board (ADR-060)
   bool sp_toggle = false;                           // blended mode: swap between the board and Spider-Man (ADR-057); unused by Skater
+  bool revert = false;                              // R2 or keyboard V / Shift: 180 revert when landing in a quarter pipe
 };
 
 // Rail graph in PS1 space (Q20.12, +Y down). Node ids are opaque; `next` is -1 at a chain end.
@@ -78,6 +80,7 @@ struct Config {
   bool special_active = false;         // set by the scorer each tick
   bool goofy = false;                  // the skater rides goofy: the retail 'mirror' flag starts cleared (our stance bit 1 starts set)
   bool safety_floor = true;            // out-of-world probe (needs geometry under the skater)
+  bool extended_moveset = false;       // Manual / Nose Manual, Quarter-Pipe Revert, Get Off Board (default ON in SkateSession / viewer)
 };
 
 struct SkaterState {
@@ -130,6 +133,21 @@ struct SkaterState {
   int32_t flip_count = 0, flip_angle = 0, flip_speed = 0, spin_delta = 0;
   int32_t cur_dir = 0, last_dir = 0, last_dir_tick = -1000, cur_dir_start = 0, last_btn = 0, last_btn_tick = -1000, prev_btn = 0;
   int32_t prev_dir = 0, prev_start = 0, prev_end = 0;
+  // Extended moveset (Manual / Nose Manual, Quarter-Pipe Revert, Get Off Board).
+  uint8_t manual_type = 0;             // 0 = none, 1 = Manual (Down->Up: nose up, tail down), 2 = Nose Manual (Up->Down: nose down, tail up)
+  uint8_t manual_queue = 0;            // buffered manual type while airborne before flat landing
+  int32_t manual_queue_clock = -1000;
+  int32_t manual_vdir_now = 0, manual_vdir_latest = 0, manual_vdir_latest_clock = -1000;
+  int32_t manual_entry_dir = 0;        // 1 = up, 2 = down
+  int32_t manual_time = 0, manual_ticks = 0;
+  int32_t revert_window_ticks = 0;     // post-QP-landing grace window for pressing Revert
+  int32_t revert_timer = 0;            // active Revert combo-bridge timer
+  int32_t revert_visual_yaw = 0;       // 2048 -> 0 brads smooth 180-degree powerslide visual spin
+  int32_t revert_press_clock = -1000;
+  bool revert_from_vert = false;
+  int32_t dismount_cooldown = 0;
+  bool walk_running = false;           // true while holding Ollie in kWalking
+  bool walk_airborne = false;          // true while falling off a ledge in kWalking
 };
 
 class Skater {
@@ -139,6 +157,7 @@ class Skater {
   void spawn(Vec3i pos_q12, int32_t raw_yaw);
   void tick(const Input& in, const World& w);
   void bail() { start_bail(); }  // public hook: the game starts bails from scripts and tests
+  void set_extended_moveset(bool on);
 
   SkaterState s;
   Config cfg;
@@ -200,6 +219,13 @@ class Skater {
   void step_ground();
   void step_air();
   void step_rail();
+  void step_dismount_toggle();
+  void step_manual_input();
+  void step_revert();
+  void start_manual(uint8_t type);
+  void start_revert(bool from_vert);
+  void step_manual_balance();
+  void step_walking();
   void rail_scan();
   bool probe(Vec3i a, Vec3i b, bool bullet, Hit* h) const;
 };

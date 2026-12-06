@@ -10,6 +10,7 @@ default = ["gui"]
 gui = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
+thpkg-core = { path = "../thpkg-core" }
 thps-extract = { path = "../thps-extract" }
 eframe = { version = "0.37", optional = true }
 rfd = { version = "0.18", optional = true }

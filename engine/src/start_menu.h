@@ -1,0 +1,167 @@
+// Boot Game Mode Selector & in-game Start / Pause menu state machines for thps_viewer
+// (no SDL/GL dependency; tested headless).
+// - BootModeMenu: shown at startup so the player picks Classic or any registered experiment mode
+//   (Ghosts, Paint, Portal, Powerwash, ...) and optionally cycles the starting level.
+// - StartMenu: pause overlay (Esc / Start) with Resume, Restart Level, Level Select, Game Mode,
+//   Start/Stop Gameplay Recording, and Quit, rendered into Renderer overlay panel 2 (centred).
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace thps {
+
+enum class MenuKey {
+  Up,
+  Down,
+  Left,
+  Right,
+  CycleAltPrev,  // Q / L1: cycle secondary option (e.g. Portal destination level on Boot menu)
+  CycleAltNext,  // E / R1: cycle secondary option
+  Confirm,
+  Back,
+  Toggle,
+};
+
+struct ModeEntry {
+  std::string id;     // "none" for Classic, or experiment name ("ghosts", "paint", "portal", "powerwash", ...)
+  std::string label;  // uppercase display label
+  std::string desc;   // short uppercase hint
+};
+
+// Builds the ordered list of playable game modes: Classic ("none") followed by sorted registered experiments.
+std::vector<ModeEntry> build_mode_list(const std::vector<std::string>& registered_experiments);
+
+enum class BootActionKind {
+  None,
+  Start,
+  Quit,
+};
+
+struct BootAction {
+  BootActionKind kind = BootActionKind::None;
+  std::string mode_id;
+  std::string level;
+  std::string portal_dest;  // destination level for Portal mode's spawn level-link portal
+};
+
+class BootModeMenu {
+ public:
+  void configure(std::vector<ModeEntry> modes, std::vector<std::string> levels,
+                 std::string initial_level, std::string initial_mode = "none",
+                 std::string initial_portal_dest = {});
+
+  size_t mode_cursor() const { return mode_cursor_; }
+  size_t level_cursor() const { return level_cursor_; }
+  size_t portal_dest_cursor() const { return portal_dest_cursor_; }
+  std::string selected_mode_id() const;
+  std::string selected_level() const;
+  std::string selected_portal_dest() const;
+
+  BootAction on_key(MenuKey key);
+  std::vector<std::string> render_lines() const;
+
+ private:
+  void ensure_distinct_portal_dest(int dir = 1);
+  std::vector<ModeEntry> modes_;
+  std::vector<std::string> levels_;
+  std::string fallback_level_;
+  size_t mode_cursor_ = 0;
+  size_t level_cursor_ = 0;
+  size_t portal_dest_cursor_ = 0;
+};
+
+enum class MenuActionKind {
+  None,
+  Resume,
+  Restart,
+  ToggleRecord,
+  VideoReplay,
+  SwitchLevel,
+  SetPortalDest,
+  SwitchMode,
+  OptionToggleSplit,
+  OptionCycleP1,
+  OptionCycleP2,
+  OptionSwapSides,
+  OptionPassPadToP2,
+  OptionToggleSound,
+  OptionToggleMoveset,
+  Quit,
+};
+
+struct MenuAction {
+  MenuActionKind kind = MenuActionKind::None;
+  std::string level;  // set when kind == SwitchLevel
+  std::string mode;   // set when kind == SwitchMode ("none" or experiment name)
+  int dir = 1;        // +1 / -1 for OptionCycleP1 / OptionCycleP2
+};
+
+struct OptionsView {
+  bool split_screen = false;
+  std::string left_label = "KB + MOUSE";
+  std::string right_label = "NONE";
+  size_t detected_pads = 0;
+  bool sound_enabled = true;
+  bool new_moveset = true;
+};
+
+class StartMenu {
+ public:
+  static constexpr size_t kMaxVisibleLevels = 10;
+
+  enum class Screen { Main, LevelSelect, PortalDestSelect, ModeSelect, Options };
+
+  void configure(std::vector<std::string> levels, std::string current_level, bool has_restart);
+  void configure(std::vector<std::string> levels, std::string current_level,
+                 std::vector<ModeEntry> modes, std::string current_mode, bool has_restart);
+  void set_current_level(std::string level);
+  void set_portal_dest(std::string level);
+  const std::string& portal_dest() const { return portal_dest_; }
+
+  bool is_open() const { return open_; }
+  Screen screen() const { return screen_; }
+  size_t main_cursor() const { return main_cursor_; }
+  size_t level_cursor() const { return level_cursor_; }
+  size_t portal_dest_cursor() const { return portal_dest_cursor_; }
+  size_t mode_cursor() const { return mode_cursor_; }
+  size_t options_cursor() const { return options_cursor_; }
+  const std::string& status() const { return status_; }
+
+  void open();
+  void close();
+  void set_status(std::string msg) { status_ = std::move(msg); }
+  void clear_status() { status_.clear(); }
+
+  MenuAction on_key(MenuKey key);
+
+  // Builds the lines to show in Renderer overlay panel 2 (empty when closed).
+  std::vector<std::string> render_lines(bool recording, double rec_seconds, const OptionsView* opts = nullptr) const;
+
+ private:
+  enum class MainItem { Resume, Restart, LevelSelect, PortalDest, ModeSelect, Options, Record, VideoReplay, Quit };
+
+  std::vector<MainItem> main_items() const;
+  void sync_level_cursor();
+  void sync_portal_dest_cursor();
+  void sync_mode_cursor();
+  std::string current_mode_label() const;
+
+  bool open_ = false;
+  Screen screen_ = Screen::Main;
+  std::vector<std::string> levels_;
+  std::string current_level_;
+  std::string portal_dest_;
+  std::vector<ModeEntry> modes_;
+  std::string current_mode_;
+  bool has_restart_ = false;
+  size_t main_cursor_ = 0;
+  size_t level_cursor_ = 0;
+  size_t portal_dest_cursor_ = 0;
+  size_t mode_cursor_ = 0;
+  size_t options_cursor_ = 0;
+  std::string status_;
+};
+
+}  // namespace thps

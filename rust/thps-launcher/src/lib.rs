@@ -1,9 +1,13 @@
 //! UI-independent launcher logic: one disc, one background build, the package folder and the command that starts the viewer.
 //! No window needed to test it; `main.rs` is only the egui front end.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use thpkg_core::pack::{fnv1a64, path_id, NAMES_ID_KEY};
+use thpkg_core::{crc32, ThpkgHeader, ThpkgTocEntry, THPKG_HEADER_SIZE, THPKG_TOC_ENTRY_SIZE};
 use thps_extract::library::{build_package, inspect_disc, BuildResult, DiscSummary};
 use thps_extract::pipeline::Options;
 
@@ -46,9 +50,122 @@ pub fn game_of_package(p: &Path) -> Option<u32> {
     s.strip_prefix("thps")?.parse().ok().filter(|n| (1..=4).contains(n))
 }
 
+/// Lists playable levels in `pkg` by reading only its header, TOC, and `NAME` table (no full-file read).
+/// Matches the viewer's `list_levels` convention (`<lvl>_g.psx` or `<lvl>.psx` + `_l.psx` + `_t.trg`),
+/// preferring levels with a decodable `TRG2` trigger file when present.
+pub fn list_package_levels(pkg: &Path) -> Vec<String> {
+    let mut f = match std::fs::File::open(pkg) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+    let file_len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return Vec::new(),
+    };
+    let mut hdr_buf = [0u8; THPKG_HEADER_SIZE];
+    if f.read_exact(&mut hdr_buf).is_err() {
+        return Vec::new();
+    }
+    let hdr = match ThpkgHeader::parse(&hdr_buf) {
+        Ok(h) => h,
+        Err(_) => return Vec::new(),
+    };
+    let toc_bytes = match (hdr.toc_count as usize).checked_mul(THPKG_TOC_ENTRY_SIZE) {
+        Some(n) if (hdr.toc_offset.checked_add(n as u64)).is_some_and(|end| end <= file_len) => n,
+        _ => return Vec::new(),
+    };
+    if f.seek(SeekFrom::Start(hdr.toc_offset)).is_err() {
+        return Vec::new();
+    }
+    let mut toc_raw = vec![0u8; toc_bytes];
+    if f.read_exact(&mut toc_raw).is_err() {
+        return Vec::new();
+    }
+
+    let mut toc: BTreeMap<u64, ThpkgTocEntry> = BTreeMap::new();
+    for chunk in toc_raw.as_chunks::<THPKG_TOC_ENTRY_SIZE>().0 {
+        let Ok(e) = ThpkgTocEntry::parse(chunk) else { return Vec::new() };
+        toc.insert(e.id, e);
+    }
+
+    let Some(&names_entry) = toc.get(&fnv1a64(NAMES_ID_KEY)) else {
+        return Vec::new();
+    };
+    let Ok(names_len) = usize::try_from(names_entry.size) else {
+        return Vec::new();
+    };
+    if names_entry.offset.checked_add(names_entry.size).is_none_or(|end| end > file_len) {
+        return Vec::new();
+    }
+    if f.seek(SeekFrom::Start(names_entry.offset)).is_err() {
+        return Vec::new();
+    }
+    let mut names_raw = vec![0u8; names_len];
+    if f.read_exact(&mut names_raw).is_err() || crc32(&names_raw) != names_entry.payload_crc32 {
+        return Vec::new();
+    }
+
+    let psx4 = u32::from_le_bytes(*b"PSX4");
+    let trg2 = u32::from_le_bytes(*b"TRG2");
+    let names_text = String::from_utf8_lossy(&names_raw);
+    let mut have: BTreeSet<String> = BTreeSet::new();
+    let mut all_names: Vec<String> = Vec::new();
+    for line in names_text.lines() {
+        let l = line.to_ascii_lowercase();
+        have.insert(l.clone());
+        all_names.push(l);
+    }
+
+    let asset_type = |name: &str| toc.get(&path_id(name)).map(|e| e.asset_type);
+    let mut levels: Vec<String> = Vec::new();
+    for l in &all_names {
+        if l.contains('/') || !l.ends_with(".psx") || asset_type(l) != Some(psx4) {
+            continue;
+        }
+        let stem = &l[..l.len() - 4];
+        if let Some(base) = stem.strip_suffix("_g") {
+            if !base.is_empty() {
+                levels.push(base.to_owned());
+            }
+        } else if have.contains(&format!("{stem}_l.psx")) && have.contains(&format!("{stem}_t.trg")) {
+            levels.push(stem.to_owned());
+        }
+    }
+    levels.sort();
+    levels.dedup();
+
+    let skateable: Vec<String> = levels.iter().filter(|l| asset_type(&format!("{l}_t.trg")) == Some(trg2)).cloned().collect();
+    if skateable.is_empty() {
+        levels
+    } else {
+        skateable
+    }
+}
+
+/// Game modes offered in the launcher dropdown: `(cli_value, display_label)`.
+/// Empty `cli_value` lets `thps_viewer` open its boot Game Mode Selector on startup.
+pub const LAUNCHER_MODES: [(&str, &str); 6] = [
+    ("", "Ask on boot"),
+    ("none", "Classic (Free Skate)"),
+    ("ghosts", "Ghosts"),
+    ("paint", "Paint"),
+    ("portal", "Portal"),
+    ("powerwash", "Powerwash"),
+];
+
 /// Viewer arguments for playing `pkg`. Levels of THPS 2-4 take the skater tables from THPS 1's package when it sits in the same folder.
 /// `extra` is split on spaces and appended (more viewer options, e.g. `--experiment paint`).
 pub fn play_args(pkg: &Path, level: &str, extra: &str) -> Vec<OsString> {
+    play_args_full(pkg, level, "", false, extra)
+}
+
+/// Same as [`play_args`], optionally enabling live gameplay video recording (`--record`).
+pub fn play_args_with_record(pkg: &Path, level: &str, record: bool, extra: &str) -> Vec<OsString> {
+    play_args_full(pkg, level, "", record, extra)
+}
+
+/// Same as [`play_args`], with optional game mode (`""` = boot selector, `"none"` = Classic, or experiment name) and video recording.
+pub fn play_args_full(pkg: &Path, level: &str, mode: &str, record: bool, extra: &str) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![pkg.into()];
     let level = level.trim();
     if !level.is_empty() {
@@ -63,7 +180,16 @@ pub fn play_args(pkg: &Path, level: &str, extra: &str) -> Vec<OsString> {
             a.push(t1.into());
         }
     }
-    a.extend(extra.split_whitespace().map(OsString::from));
+    let extra_tokens: Vec<&str> = extra.split_whitespace().collect();
+    let mode = mode.trim();
+    if !mode.is_empty() && !extra_tokens.contains(&"--experiment") && !extra_tokens.contains(&"--classic") {
+        a.push("--experiment".into());
+        a.push(mode.into());
+    }
+    if record && !extra_tokens.contains(&"--record") {
+        a.push("--record".into());
+    }
+    a.extend(extra_tokens.into_iter().map(OsString::from));
     a
 }
 
@@ -194,6 +320,24 @@ mod tests {
         let p1 = dir.join("thps1.thpkg");
         assert_eq!(strs(play_args(&p1, "warehouse", "")), [p1.to_string_lossy(), "--level".into(), "warehouse".into(), "--skate".into()]);
         assert_eq!(strs(play_args(&p1, "  ", "--experiment paint  --mute"))[1..], ["--skate", "--experiment", "paint", "--mute"]);
+        assert_eq!(
+            strs(play_args_with_record(&p1, "skware", true, "--experiment paint"))[1..],
+            ["--level", "skware", "--skate", "--record", "--experiment", "paint"]
+        );
+        assert_eq!(
+            strs(play_args_with_record(&p1, "skware", true, "--record clip.mp4"))[1..],
+            ["--level", "skware", "--skate", "--record", "clip.mp4"],
+            "does not duplicate --record when already in extra"
+        );
+        assert_eq!(
+            strs(play_args_full(&p1, "skware", "powerwash", true, ""))[1..],
+            ["--level", "skware", "--skate", "--experiment", "powerwash", "--record"]
+        );
+        assert_eq!(
+            strs(play_args_full(&p1, "skware", "ghosts", false, "--experiment paint"))[1..],
+            ["--level", "skware", "--skate", "--experiment", "paint"],
+            "explicit --experiment in extra overrides launcher mode dropdown"
+        );
         let p2 = dir.join("thps2.thpkg");
         assert!(!strs(play_args(&p2, "hangar", "")).contains(&"--tables".to_string()), "no THPS 1 package, no tables argument");
         std::fs::write(&p1, b"x").unwrap();
@@ -206,6 +350,31 @@ mod tests {
         assert_eq!(s.library(), vec![p1.clone()], "only thps1..4 packages are listed");
         s.out_dir = dir.join("missing");
         assert!(s.library().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn list_levels_from_synthetic_package() {
+        use thpkg_core::pack::PackBuilder;
+
+        let dir = std::env::temp_dir().join(format!("thps_launcher_levels_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pkg = dir.join("thps1.thpkg");
+
+        let mut pb = PackBuilder::new(1);
+        pb.add("skware.psx", *b"PSX4", b"g".to_vec()).unwrap();
+        pb.add("skware_l.psx", *b"PSX4", b"l".to_vec()).unwrap();
+        pb.add("skware_t.trg", *b"TRG2", b"t".to_vec()).unwrap();
+        pb.add("skhan_g.psx", *b"PSX4", b"g".to_vec()).unwrap();
+        pb.add("skhan_t.trg", *b"TRG2", b"t".to_vec()).unwrap();
+        pb.add("nottrg_g.psx", *b"PSX4", b"g".to_vec()).unwrap();
+        pb.add("hawk.psx", *b"PSX4", b"c".to_vec()).unwrap();
+        pb.add("sub/nested_g.psx", *b"PSX4", b"n".to_vec()).unwrap();
+        std::fs::write(&pkg, pb.finish().unwrap()).unwrap();
+
+        assert_eq!(list_package_levels(&pkg), vec!["skhan".to_string(), "skware".to_string()]);
+        assert!(list_package_levels(&dir.join("missing.thpkg")).is_empty());
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
