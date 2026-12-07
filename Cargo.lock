@@ -3195,21 +3195,21 @@ dependencies = [
 
 [[package]]
 name = "thpkg-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cbindgen",
 ]
 
 [[package]]
 name = "thps-extract"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thpkg-core",
 ]
 
 [[package]]
 name = "thps-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cbindgen",
  "thpkg-core",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "thps-launcher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "rfd",
