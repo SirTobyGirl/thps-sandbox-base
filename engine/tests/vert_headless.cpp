@@ -164,7 +164,7 @@ int main(int argc, char**) {
       if (t >= 8 && t <= 39) CHECK(sk.s.anim_id == 14 && sk.s.state == kOnInvisible);  // anim 14 plays from the launch tick on (ours starts it one tick after the spec's table)
       if (t == 41) {
         check_i("landing anim", t, sk.s.anim_id, 5);
-        CHECK((sk.s.stance_flags & 2) != stance_before_41);  // flip_to_velocity at the start of tick 41 puts him into switch
+        CHECK(static_cast<int>(sk.s.stance_flags & 2u) != stance_before_41);  // flip_to_velocity at the start of tick 41 puts him into switch
       }
     }
     CHECK(!sk.s.bailing);  // the clean landing: |cos| = 3886 >= 1638
