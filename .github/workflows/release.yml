@@ -207,6 +207,12 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum thps-sandbox-linux-x86_64.tar.gz thps-sandbox-windows-x86_64.zip thps-sandbox-android-arm64.apk > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
@@ -223,10 +229,13 @@ jobs:
             - **Android (`thps-sandbox-android-arm64.apk`)**: Install on any 64-bit Android device (Android 8.0+), tap **Select .bin / .img / .iso Disc & Build**, then tap **Play**.
 
             ### Highlights
-            - Boot Game Mode Selector: **Classic**, **Ghosts**, **Paint** (with 3x rotating Paint Can collectables), **Portal** (Chell PS1 model, recursive portal-in-portal viewports, P1/P2 independent portal sets, and preloaded spawn level-link portal), **Powerwash**, and **Tonyverse** (mirrored upside-down level + low-grav gravity flip)
+            - **Warehouse +** level: realistic lighting overhaul for Warehouse with shadow-mapped window sunbeams, volumetric god-rays with drifting dust motes, raytraced AO/visibility, overhead industrial lamps, and procedural burning fire barrels
+            - **Powerwash** overhaul: procedural PS1 hazmat cleaner character with 3 swappable pressure-washer nozzles (`0°`, `15°`, `40°`), 4 stain types (`Radioactive`, `Mud`, `Grime`, `Graffiti`), score/combo-gated water jets, ramp surface runoff physics, 90% per-spill auto-completion, 50% level unlock progression (with quick "Break Lock?" option), and 100% helicopter timelapse playback
+            - Boot Game Mode Selector: **Classic**, **Ghosts** (with Tony Hawk model toggle), **Paint** (with 3x rotating Paint Can collectables), **Portal** (Chell PS1 model, recursive portal-in-portal viewports, P1/P2 independent portal sets, and preloaded spawn level-link portal), **Powerwash**, **Tonyverse** (mirrored upside-down level + ramp launch boost), and **Planet Figure-8**
             - **2-Player Split Screen** (press any button on a 2nd controller, or open `Esc` / `Start` → `Options` to assign pads or pass a controller to P2 while P1 uses keyboard + mouse)
             - In-game Start Menu with **Level Select**, **Portal Link**, **Game Mode**, **Options**, and live **Gameplay Recording** (`F9` on Linux)
           files: |
             release-assets/thps-sandbox-linux-x86_64.tar.gz
             release-assets/thps-sandbox-windows-x86_64.zip
             release-assets/thps-sandbox-android-arm64.apk
+            release-assets/SHA256SUMS
