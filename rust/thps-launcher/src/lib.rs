@@ -135,11 +135,11 @@ pub fn list_package_levels(pkg: &Path) -> Vec<String> {
     levels.dedup();
 
     let skateable: Vec<String> = levels.iter().filter(|l| asset_type(&format!("{l}_t.trg")) == Some(trg2)).cloned().collect();
-    if skateable.is_empty() {
-        levels
-    } else {
-        skateable
+    let mut out = if skateable.is_empty() { levels } else { skateable };
+    if let Some(pos) = out.iter().position(|l| l == "skware") {
+        out.insert(pos + 1, "warehouse+".to_owned());
     }
+    out
 }
 
 /// Game modes offered in the launcher dropdown: `(cli_value, display_label)`.
@@ -372,7 +372,7 @@ mod tests {
         pb.add("sub/nested_g.psx", *b"PSX4", b"n".to_vec()).unwrap();
         std::fs::write(&pkg, pb.finish().unwrap()).unwrap();
 
-        assert_eq!(list_package_levels(&pkg), vec!["skhan".to_string(), "skware".to_string()]);
+        assert_eq!(list_package_levels(&pkg), vec!["skhan".to_string(), "skware".to_string(), "warehouse+".to_string()]);
         assert!(list_package_levels(&dir.join("missing.thpkg")).is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();

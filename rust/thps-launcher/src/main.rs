@@ -155,9 +155,12 @@ impl App {
                 if self.levels.is_empty() {
                     ui.add(egui::TextEdit::singleline(&mut self.level).desired_width(110.0)).on_hover_text("warehouse, school, ... (thps_viewer --list-levels lists them)");
                 } else {
-                    egui::ComboBox::from_id_salt("lvl").selected_text(self.level.as_str()).show_ui(ui, |ui| {
+                    fn level_label(lvl: &str) -> &str {
+                        if lvl == "warehouse+" { "Warehouse +" } else { lvl }
+                    }
+                    egui::ComboBox::from_id_salt("lvl").selected_text(level_label(&self.level)).show_ui(ui, |ui| {
                         for lvl in &self.levels {
-                            ui.selectable_value(&mut self.level, lvl.clone(), lvl);
+                            ui.selectable_value(&mut self.level, lvl.clone(), level_label(lvl));
                         }
                     });
                 }

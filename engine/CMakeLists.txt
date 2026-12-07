@@ -90,6 +90,7 @@ add_library(thps_engine_core STATIC
   src/video_recorder.cpp
   src/video_replay.cpp
   src/start_menu.cpp
+  src/warehouse_plus.cpp
   src/renderer.cpp)
 target_include_directories(thps_engine_core PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(thps_engine_core PUBLIC thps_engine thps_physics SDL3::SDL3 ${THPS_GL_LIBS})
@@ -152,7 +153,7 @@ if(THPS_BUILD_TESTS)
     thps_test(${t} thps_physics)
     add_test(NAME physics_${t} COMMAND ${t})
   endforeach()
-  foreach(t hud_headless mixer_headless gamepad_headless vert_headless video_recorder_headless video_replay_headless start_menu_headless player_input_headless)
+  foreach(t hud_headless mixer_headless gamepad_headless vert_headless video_recorder_headless video_replay_headless start_menu_headless player_input_headless warehouse_plus_headless)
     thps_test(${t} thps_engine_core)
     add_test(NAME ${t} COMMAND ${t})
   endforeach()

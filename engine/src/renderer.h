@@ -3,6 +3,7 @@
 #include "gl_api.h"
 
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -11,6 +12,8 @@
 #include "scene.h"
 
 namespace thps {
+
+class WarehousePlusGl;
 
 // Compiles a program from GLSL ES 3.00 sources. Returns 0 and fills `err` on failure.
 GLuint build_program(const char* vert, const char* frag, std::string* err);
@@ -29,14 +32,23 @@ struct RenderSettings {
   bool include_characters = false;
   bool flip_winding = false;  // mirror passes (det < 0): draw front faces with GL_CCW
   float clip_plane[4] = {0, 0, 0, 1};
+  // Camera frame & elapsed clock used by physically lit levels (Warehouse +).
+  Vec3 cam_pos{0, 0, 0};
+  Vec3 cam_right{1, 0, 0};
+  Vec3 cam_up{0, 1, 0};
+  float time_sec = 0.0f;
 };
 
 class Renderer {
  public:
+  Renderer();
   ~Renderer();
   // Requires a current GLES 3.0 context.
   bool init(std::string* err);
   bool upload(const Scene& scene, std::string* err);
+  // Enables the Warehouse + realistic lighting, shadow mapping, volumetric sunbeams, and fire barrels pipeline.
+  bool enable_warehouse_plus(const Scene& scene, std::string* err);
+  const WarehousePlusGl* warehouse_plus() const { return whp_.get(); }
   // Marker for the playable skater (body pole + heading arrow); drawn with the next draw() calls.
   void set_skater(Vec3 pos, Vec3 heading, bool grinding);
   void clear_skater() { skater_on_ = false; }
@@ -97,8 +109,13 @@ class Renderer {
   struct TextPanel { GLuint tex = 0; int w = 0, h = 0, scale = 2; } text_[4];
   void draw_text_panel(const TextPanel& p, int panel);
   void draw_batches(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool opaque_pass, int pass_mode);
+  void draw_batches_whp(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool opaque_pass, int pass_mode, bool check_skip);
+  void draw_batches_shadow(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool check_skip);
   void bind_batch(const ThpsBatch& b, const std::vector<GLuint>& tex);
   void draw_character();
+  void draw_character_whp();
+  void draw_character_shadow();
+  void draw_warehouse_plus(const Mat4& view_proj, const RenderSettings& st);
   void release_char_slot();
   struct CharState {
     GLuint vao = 0, vbo = 0, ibo = 0;
@@ -136,6 +153,7 @@ class Renderer {
   GLuint sampler_clamp_ = 0, sampler_repeat_ = 0;
   std::vector<GLuint> textures_;
   std::vector<ThpsBatch> batches_;
+  std::unique_ptr<WarehousePlusGl> whp_;
   bool ready_ = false;
 };
 

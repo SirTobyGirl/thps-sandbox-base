@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "shaders_embedded.h"
+#include "warehouse_plus.h"
 
 namespace thps {
 namespace {
@@ -83,6 +84,7 @@ GLuint build_program(const char* vert, const char* frag, std::string* err) {
   return p;
 }
 
+Renderer::Renderer() = default;
 Renderer::~Renderer() { release(); }
 
 bool Renderer::init(std::string* err) {
@@ -158,6 +160,17 @@ bool Renderer::upload(const Scene& scene, std::string* err) {
   build_overlay(scene);
   ready_ = true;
   return glGetError() == GL_NO_ERROR;
+}
+
+bool Renderer::enable_warehouse_plus(const Scene& scene, std::string* err) {
+  if (!ready_ || !vao_) {
+    if (err) *err = "scene not uploaded before enable_warehouse_plus";
+    return false;
+  }
+  auto wp = std::make_unique<WarehousePlusGl>();
+  if (!wp->init(err) || !wp->upload(scene, vao_, err)) return false;
+  whp_ = std::move(wp);
+  return true;
 }
 
 bool Renderer::upload_custom_level(const CustomMesh& mesh, std::string* err) {
@@ -371,8 +384,152 @@ void Renderer::draw_batches(const std::vector<ThpsBatch>& batches, const std::ve
   }
 }
 
+void Renderer::draw_batches_whp(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool opaque_pass,
+                                int pass_mode, bool check_skip) {
+  whp_->set_lit_pass_mode(pass_mode);
+  for (size_t bi = 0; bi < batches.size(); ++bi) {
+    if (check_skip && whp_->should_skip_batch(bi)) continue;
+    const ThpsBatch& b = batches[bi];
+    if ((b.blend == THPS_BLEND_OPAQUE) != opaque_pass) continue;
+    const bool textured = b.texture >= 0 && static_cast<size_t>(b.texture) < tex.size();
+    whp_->set_lit_textured(textured);
+    if (textured) {
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, tex[static_cast<size_t>(b.texture)]);
+      glBindSampler(0, b.tiling ? sampler_repeat_ : sampler_clamp_);
+    }
+    if (pass_mode == 2) set_blend(b.blend);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(b.index_count), GL_UNSIGNED_INT,
+                   reinterpret_cast<void*>(static_cast<uintptr_t>(b.first_index) * sizeof(uint32_t)));
+  }
+}
+
+void Renderer::draw_batches_shadow(const std::vector<ThpsBatch>& batches, const std::vector<GLuint>& tex, bool check_skip) {
+  for (size_t bi = 0; bi < batches.size(); ++bi) {
+    if (check_skip && whp_->should_skip_batch(bi)) continue;
+    const ThpsBatch& b = batches[bi];
+    if (b.blend != THPS_BLEND_OPAQUE) continue;
+    const bool textured = b.texture >= 0 && static_cast<size_t>(b.texture) < tex.size();
+    whp_->set_shadow_textured(textured);
+    if (textured) {
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, tex[static_cast<size_t>(b.texture)]);
+      glBindSampler(0, b.tiling ? sampler_repeat_ : sampler_clamp_);
+    }
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(b.index_count), GL_UNSIGNED_INT,
+                   reinterpret_cast<void*>(static_cast<uintptr_t>(b.first_index) * sizeof(uint32_t)));
+  }
+}
+
+void Renderer::draw_character_whp() {
+  glBindVertexArray(char_vao_);
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_CULL_FACE);
+  draw_batches_whp(char_batches_, char_textures_, true, 0, false);
+  draw_batches_whp(char_batches_, char_textures_, false, 1, false);
+  glDepthMask(GL_FALSE);
+  draw_batches_whp(char_batches_, char_textures_, false, 2, false);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+  glBindVertexArray(0);
+  glBindSampler(0, 0);
+}
+
+void Renderer::draw_character_shadow() {
+  glBindVertexArray(char_vao_);
+  glDisable(GL_CULL_FACE);
+  draw_batches_shadow(char_batches_, char_textures_, false);
+  glEnable(GL_CULL_FACE);
+  glBindVertexArray(0);
+  glBindSampler(0, 0);
+}
+
+void Renderer::draw_warehouse_plus(const Mat4& view_proj, const RenderSettings& st) {
+  // 1. Update 2048x2048 shadow atlas (opaque level, 3D steel barrels, and live skater characters).
+  whp_->render_shadow_atlas(
+      [&]() {
+        if (!ready_) return;
+        glBindVertexArray(vao_);
+        draw_batches_shadow(batches_, textures_, true);
+        glBindVertexArray(0);
+        glBindSampler(0, 0);
+      },
+      [&]() {
+        if (char_on_) draw_character_shadow();
+        if (enemy_.on) {
+          for (const auto& inst : enemy_inst_) {
+            if (inst.size() != enemy_.count) continue;
+            swap_char(enemy_);
+            glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(inst.size() * sizeof(ThpsVertex)), inst.data());
+            draw_character_shadow();
+            swap_char(enemy_);
+          }
+        }
+      });
+
+  // 2. Physically lit level geometry (unnatural baked vertex light stripped; real shadow-mapped windows + flickering fires).
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LEQUAL);
+  glEnable(GL_CULL_FACE);
+  glCullFace(GL_BACK);
+  glFrontFace(st.flip_winding ? GL_CCW : GL_CW);
+  whp_->begin_lit_pass(view_proj, st, false, false);
+  if (ready_) {
+    glBindVertexArray(vao_);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    draw_batches_whp(batches_, textures_, true, 0, true);
+    draw_batches_whp(batches_, textures_, false, 1, true);
+    whp_->draw_barrels_geometry();
+    glBindVertexArray(vao_);
+    glDepthMask(GL_FALSE);
+    draw_batches_whp(batches_, textures_, false, 2, true);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    glBindSampler(0, 0);
+  }
+
+  auto draw_lit_characters = [&](const float clip[4]) {
+    whp_->begin_lit_pass(view_proj, st, true, false);
+    whp_->set_lit_clip_plane(clip);
+    if (char_on_) draw_character_whp();
+    if (enemy_.on) {
+      for (const auto& inst : enemy_inst_) {
+        if (inst.size() != enemy_.count) continue;
+        swap_char(enemy_);
+        glBindBuffer(GL_ARRAY_BUFFER, char_vbo_);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(inst.size() * sizeof(ThpsVertex)), inst.data());
+        draw_character_whp();
+        swap_char(enemy_);
+      }
+    }
+  };
+
+  if (st.scene_only) {
+    if (st.include_characters) draw_lit_characters(st.clip_plane);
+    whp_->draw_atmosphere(view_proj, st);
+    return;
+  }
+
+  const float no_clip[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  draw_lit_characters(no_clip);
+  whp_->draw_atmosphere(view_proj, st);
+
+  if (st.overlay) draw_overlay(view_proj);
+  if (skater_on_) draw_skater(view_proj);
+  if (post_scene_) post_scene_(view_proj);
+  draw_overlay_text();
+}
+
 void Renderer::draw(const Mat4& view_proj, const RenderSettings& st) {
   if (!program_) return;
+  if (whp_ && whp_->ready()) {
+    draw_warehouse_plus(view_proj, st);
+    return;
+  }
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
   glEnable(GL_CULL_FACE);
@@ -728,6 +885,10 @@ void Renderer::draw_text_panel(const TextPanel& tp, int panel) {
 }
 
 void Renderer::release() {
+  if (whp_) {
+    whp_->release();
+    whp_.reset();
+  }
   if (!program_ && !vao_) return;
   for (TextPanel& tp : text_) { if (tp.tex) glDeleteTextures(1, &tp.tex); tp = TextPanel{}; }
   if (hud_tex_) glDeleteTextures(1, &hud_tex_);

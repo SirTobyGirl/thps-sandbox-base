@@ -220,8 +220,26 @@ bool ensure_package_built(Options* opt, std::string* err) {
   return true;
 }
 
+bool is_warehouse_plus_level(const std::string& raw) {
+  const std::string l = lower(raw);
+  return l == "warehouse+" || l == "warehouse +" || l == "warehouse_plus" || l == "skware+";
+}
+
+std::string level_asset_stem(const std::string& raw) {
+  const std::string l = lower(raw);
+  if (l == "warehouse" || is_warehouse_plus_level(l)) return "skware";
+  return l;
+}
+
+std::string canonical_level_id(const std::string& raw) {
+  const std::string l = lower(raw);
+  if (is_warehouse_plus_level(l)) return "warehouse+";
+  if (l == "warehouse") return "skware";
+  return l;
+}
+
 // Levels in a package by file-name convention: THPS 2-4 use `<level>_g.psx` (geometry), `_l.psx` (textures), `_o.psx` (objects) and `_t.trg`;
-// THPS 1 uses `<level>.psx` with `_l`/`_o`.
+// THPS 1 uses `<level>.psx` with `_l`/`_o`. Whenever Warehouse (`skware`) is present, `warehouse+` (Warehouse +) is offered alongside it.
 std::vector<std::string> list_levels(const thps::Package& pkg) {
   std::vector<std::string> out;
   std::set<std::string> have;
@@ -236,39 +254,42 @@ std::vector<std::string> list_levels(const thps::Package& pkg) {
   }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
+  auto it = std::find(out.begin(), out.end(), "skware");
+  if (it != out.end()) out.insert(it + 1, "warehouse+");
   return out;
 }
 
 // Resolves geometry / library / trg assets for a named level in `pkg`.
 bool resolve_level_assets(const thps::Package& pkg, const std::string& raw_name, std::vector<std::string>* geometry,
                           std::vector<std::string>* library, std::string* trg, std::string* canonical, std::string* err) {
-  std::string name = lower(raw_name);
-  if (name == "warehouse") name = "skware";
+  const std::string canon = canonical_level_id(raw_name);
+  const std::string asset = level_asset_stem(raw_name);
   auto is_psx = [&](const std::string& n) { return pkg.asset_type(n) == "PSX4"; };
   geometry->clear();
   library->clear();
   trg->clear();
-  if (is_psx(name + "_g.psx")) geometry->push_back(name + "_g.psx");
-  else if (is_psx(name + ".psx")) geometry->push_back(name + ".psx");
+  if (is_psx(asset + "_g.psx")) geometry->push_back(asset + "_g.psx");
+  else if (is_psx(asset + ".psx")) geometry->push_back(asset + ".psx");
   else {
     if (err) *err = "no level '" + raw_name + "' in this package";
     return false;
   }
   for (const char* suf : {"_l.psx", "_o.psx"})
-    if (is_psx(name + suf)) library->push_back(name + suf);
-  if (pkg.asset_type(name + "_t.trg") == "TRG2") *trg = name + "_t.trg";
-  if (canonical) *canonical = name;
+    if (is_psx(asset + suf)) library->push_back(asset + suf);
+  if (pkg.asset_type(asset + "_t.trg") == "TRG2") *trg = asset + "_t.trg";
+  if (canonical) *canonical = canon;
   return true;
 }
 
 // Picks a distinct playable destination level for Portal mode's spawn level-link portal.
 std::string pick_portal_dest(const thps::Package& pkg, const std::string& current_level, const std::string& requested) {
-  const std::string cur = (lower(current_level) == "warehouse") ? "skware" : lower(current_level);
+  const std::string cur = canonical_level_id(current_level);
   auto playable = [&](const std::string& l) {
-    return pkg.asset_type(l + "_t.trg") == "TRG2" && (pkg.asset_type(l + "_g.psx") == "PSX4" || pkg.asset_type(l + ".psx") == "PSX4");
+    const std::string a = level_asset_stem(l);
+    return pkg.asset_type(a + "_t.trg") == "TRG2" && (pkg.asset_type(a + "_g.psx") == "PSX4" || pkg.asset_type(a + ".psx") == "PSX4");
   };
   if (!requested.empty()) {
-    const std::string req = (lower(requested) == "warehouse") ? "skware" : lower(requested);
+    const std::string req = canonical_level_id(requested);
     if (req != cur && playable(req)) return req;
   }
   for (const std::string& l : list_levels(pkg)) {
@@ -280,31 +301,33 @@ std::string pick_portal_dest(const thps::Package& pkg, const std::string& curren
 // Fills geometry / library / trg from the level name when they were not given explicitly.
 bool resolve_level(const thps::Package& pkg, Options* o, std::string* err) {
   if (!o->geometry.empty()) return true;
-  std::string name = lower(o->level);
-  if (name == "warehouse") name = "skware";  // THPS 1's (and THPS 2's) Warehouse
+  std::string canon = canonical_level_id(o->level);
+  std::string asset = level_asset_stem(o->level);
   auto is_psx = [&](const std::string& n) { return pkg.asset_type(n) == "PSX4"; };
-  if (!o->level_given && !is_psx(name + "_g.psx") && !is_psx(name + ".psx")) {
+  if (!o->level_given && !is_psx(asset + "_g.psx") && !is_psx(asset + ".psx")) {
     // The default (Warehouse) is not in this package: take the first level that has a decodable .TRG.
     const auto all = list_levels(pkg);
-    for (const auto& l : all)
-      if (pkg.asset_type(l + "_t.trg") == "TRG2") { name = l; break; }
-    if (name == "skware" && !all.empty()) name = all.front();  // viewing only (no decodable .TRG)
-    if (name == "skware") { *err = "no levels in this package"; return false; }
-    std::printf("note: no Warehouse in this package, opening level '%s' (pick another with --level)\n", name.c_str());
-    o->level = name;
+    for (const auto& l : all) {
+      const std::string a = level_asset_stem(l);
+      if (pkg.asset_type(a + "_t.trg") == "TRG2") { canon = l; asset = a; break; }
+    }
+    if (asset == "skware" && !all.empty()) { canon = all.front(); asset = level_asset_stem(canon); }  // viewing only
+    if (asset == "skware") { *err = "no levels in this package"; return false; }
+    std::printf("note: no Warehouse in this package, opening level '%s' (pick another with --level)\n", canon.c_str());
+    o->level = canon;
   }
-  if (is_psx(name + "_g.psx")) o->geometry = {name + "_g.psx"};
-  else if (is_psx(name + ".psx")) o->geometry = {name + ".psx"};
+  if (is_psx(asset + "_g.psx")) o->geometry = {asset + "_g.psx"};
+  else if (is_psx(asset + ".psx")) o->geometry = {asset + ".psx"};
   else {
     *err = "no level '" + o->level + "' in this package (try --list-levels)";
     return false;
   }
   if (o->library.empty()) {
     for (const char* suf : {"_l.psx", "_o.psx"})
-      if (is_psx(name + suf)) o->library.push_back(name + suf);
+      if (is_psx(asset + suf)) o->library.push_back(asset + suf);
   }
-  if (o->trg.empty() && pkg.asset_type(name + "_t.trg") == "TRG2") o->trg = name + "_t.trg";
-  o->level = name;
+  if (o->trg.empty() && pkg.asset_type(asset + "_t.trg") == "TRG2") o->trg = asset + "_t.trg";
+  o->level = canon;
   return true;
 }
 
@@ -335,15 +358,29 @@ Look look_from(const ThpsLevelInfo& li, const Options& opt) {
   return k;
 }
 
-void render_frame(thps::Renderer& r, const thps::FlyCamera& cam, const thps::CamView* game, int w, int h, const Look& look) {
+void render_frame(thps::Renderer& r, const thps::FlyCamera& cam, const thps::CamView* game, int w, int h, const Look& look,
+                  float time_sec = 0.0f) {
   glViewport(0, 0, w, h);
   glClearColor(look.clear[0], look.clear[1], look.clear[2], 1.0f);
   glClearDepthf(1.0f);
   glDepthMask(GL_TRUE);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   const float aspect = static_cast<float>(w) / static_cast<float>(h);
-  if (game) r.draw(thps::perspective(game->vfov, aspect, kNear, kFar) * game->view(), look.settings);
-  else r.draw(thps::perspective(kFovY, aspect, kNear, kFar) * cam.view(), look.settings);
+  thps::RenderSettings st = look.settings;
+  st.time_sec = time_sec;
+  if (game) {
+    st.cam_pos = game->pos;
+    st.cam_right = game->right;
+    st.cam_up = game->up;
+    r.draw(thps::perspective(game->vfov, aspect, kNear, kFar) * game->view(), st);
+  } else {
+    const thps::Vec3 fwd = cam.forward();
+    const thps::Vec3 right = cam.right();
+    st.cam_pos = cam.pos;
+    st.cam_right = right;
+    st.cam_up = thps::normalize(thps::cross(fwd, right));
+    r.draw(thps::perspective(kFovY, aspect, kNear, kFar) * cam.view(), st);
+  }
 }
 
 // Fatal problems are printed and also shown in a message box: the viewer is often started from a launcher without a terminal.
@@ -465,21 +502,23 @@ bool write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
 
 // Interactive boot Game Mode Selector shown before loading the level when no --experiment was specified.
 // Returns true to proceed with `*opt` updated, or false if the user quit.
-bool run_boot_mode_select(thps::GlWindow& win, Options* opt) {
+bool run_boot_mode_select(thps::GlWindow& win, Options* opt, thps::PowerwashLockProgress* pw_locks) {
   std::string err;
   auto pkg = thps::Package::open(opt->package, &err);
   if (!pkg) return true;  // let run() report the package error normally
 
   std::vector<std::string> levels;
   for (const auto& l : list_levels(*pkg)) {
-    if (!opt->skate || pkg->asset_type(l + "_t.trg") == "TRG2") levels.push_back(l);
+    if (!opt->skate || pkg->asset_type(level_asset_stem(l) + "_t.trg") == "TRG2") levels.push_back(l);
   }
+  if (pw_locks) pw_locks->init(levels);
   const auto modes = thps::build_mode_list(exper::Host::registered_names());
   std::string init_mode = "none";
   if (!opt->no_experiments && opt->experiments.size() == 1) init_mode = lower(opt->experiments[0]);
 
   thps::BootModeMenu menu;
   menu.configure(modes, std::move(levels), opt->level, init_mode, opt->portal_dest, opt->ghost_regular_model);
+  menu.set_powerwash_locks(pw_locks);
 
   thps::Renderer r;
   if (!r.init(&err)) return true;
@@ -508,6 +547,7 @@ bool run_boot_mode_select(thps::GlWindow& win, Options* opt) {
       if (!act.level.empty()) {
         opt->level = act.level;
         opt->level_given = true;
+        if (act.broke_lock && pw_locks) pw_locks->break_lock_name(act.level);
       }
       if (!act.portal_dest.empty()) {
         opt->portal_dest = act.portal_dest;
@@ -583,6 +623,7 @@ struct GameSettings {
   bool sound_enabled = true;
   bool new_moveset = true;
   bool ghost_regular_model = false;
+  thps::PowerwashLockProgress powerwash_locks;
 };
 
 // Loads the chosen level and runs it until the player leaves or switches level/mode (or renders the headless --screenshot run).
@@ -628,6 +669,9 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
   thps::Renderer renderer;
   thps::Renderer* rp = &renderer;
   if (!rp->init(&err) || !rp->upload(*scene, &err)) { report("renderer: %s\n", err.c_str()); return 1; }
+  if (is_warehouse_plus_level(opt.level)) {
+    if (!rp->enable_warehouse_plus(*scene, &err)) { report("warehouse+: %s\n", err.c_str()); return 1; }
+  }
 
   const thps::Vec3 bmin{si.bounds_min[0], si.bounds_min[1], si.bounds_min[2]};
   const thps::Vec3 bmax{si.bounds_max[0], si.bounds_max[1], si.bounds_max[2]};
@@ -820,6 +864,10 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
       if (out_err) *out_err = lerr;
       return false;
     }
+    if (is_warehouse_plus_level(canon) && !new_r->enable_warehouse_plus(*new_scene, &lerr)) {
+      if (out_err) *out_err = lerr;
+      return false;
+    }
     if (body) new_r->upload_character(body->mesh(), &lerr);
     new_r->set_overlay_text(help_shown ? help_lines : std::vector<std::string>{}, 2, 0);
     const Look new_look = look_from(new_scene->level(), opt);
@@ -838,6 +886,10 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     } else {
       rp->release();
       if (!rp->init(&lerr) || !rp->upload(*new_scene, &lerr)) {
+        if (out_err) *out_err = lerr;
+        return false;
+      }
+      if (is_warehouse_plus_level(canon) && !rp->enable_warehouse_plus(*new_scene, &lerr)) {
         if (out_err) *out_err = lerr;
         return false;
       }
@@ -1100,6 +1152,13 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     ++ctx.tick;
     ctx.ghost_snapshots.clear();
     experiments.after_tick(ctx);
+    if (ctx.powerwash_clean_pct > 0) {
+      std::string newly_unlocked;
+      if (settings.powerwash_locks.report_clean_percent(opt.level, ctx.powerwash_clean_pct, &newly_unlocked)) {
+        ctx.powerwash_unlock_banner = newly_unlocked;
+        std::printf("powerwash: 50%% clean reached on %s -> unlocked %s!\n", opt.level.c_str(), newly_unlocked.c_str());
+      }
+    }
     ctx.input2 = nullptr;
     // Refresh active pointers in case a seamless cross-level portal jump changed player_slot[0] or [1].
     ctx.session = slot_session(player_slot[0]);
@@ -1133,7 +1192,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
           if (!dump_target.fbo && !dump_target.create(opt.width, opt.height, &err)) { report("%s\n", err.c_str()); return 1; }
           sync_frame(opt.width, opt.height);
           glBindFramebuffer(GL_FRAMEBUFFER, dump_target.fbo);
-          render_frame(*rp, cam, &game_view, opt.width, opt.height, look);
+          render_frame(*rp, cam, &game_view, opt.width, opt.height, look, static_cast<float>(t) * kTick);
           char name[512];
           std::snprintf(name, sizeof name, "%s/f%04d.png", opt.dump_dir.c_str(), dump_n++);
           thps::write_png(name, dump_target.read_rgba_top_first(), opt.width, opt.height);
@@ -1162,7 +1221,8 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     if (ctx.has_clip_plane) {
       for (int i = 0; i < 4; ++i) shot_look.settings.clip_plane[i] = ctx.clip_plane[i];
     }
-    render_frame(*shot_rp, cam, use_game_view ? &game_view : nullptr, opt.width, opt.height, shot_look);
+    render_frame(*shot_rp, cam, use_game_view ? &game_view : nullptr, opt.width, opt.height, shot_look,
+                 static_cast<float>(opt.ticks) * kTick + 1.25f);
     const GLenum gl = glGetError();
     if (gl != GL_NO_ERROR) { report("GL error 0x%x\n", gl); return 1; }
     const std::vector<uint8_t> px = target.read_rgba_top_first();
@@ -1192,6 +1252,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
   bool running = true;
   int frame = 0;
   Uint64 last = SDL_GetTicksNS();
+  const Uint64 loop_start_ns = last;
   float title_accum = 0, sim_accum = 0;
   int title_frames = 0;
   thps::PlayerInputRouter local_router;
@@ -1204,13 +1265,15 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
   {
     std::vector<std::string> menu_levels;
     for (const auto& l : list_levels(*pkg)) {
-      if (!opt.skate || pkg->asset_type(l + "_t.trg") == "TRG2") menu_levels.push_back(l);
+      if (!opt.skate || pkg->asset_type(level_asset_stem(l) + "_t.trg") == "TRG2") menu_levels.push_back(l);
     }
     std::string cur_mode = "all";
     if (opt.no_experiments) cur_mode = "none";
     else if (opt.experiments.size() == 1) cur_mode = lower(opt.experiments[0]);
     else if (opt.experiments.size() > 1) cur_mode = "custom";
+    settings.powerwash_locks.init(menu_levels);
     start_menu.configure(std::move(menu_levels), opt.level, thps::build_mode_list(exper::Host::registered_names()), cur_mode, opt.skate);
+    start_menu.set_powerwash_locks(&settings.powerwash_locks);
     if (peer.scene) start_menu.set_portal_dest(peer.level_name);
     start_menu.set_ghost_regular_model(settings.ghost_regular_model);
   }
@@ -1362,6 +1425,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
         }
         break;
       case thps::MenuActionKind::SwitchLevel:
+        if (act.broke_lock) settings.powerwash_locks.break_lock_name(act.level);
         if (next_level) *next_level = act.level;
         running = false;
         break;
@@ -1592,6 +1656,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
     const Uint64 now = SDL_GetTicksNS();
     const Uint64 dt_ns = now - last;
     const float dt = static_cast<float>(dt_ns) * 1e-9f;
+    const float elapsed_sec = static_cast<float>(now - loop_start_ns) * 1e-9f;
     last = now;
     const bool* keys = SDL_GetKeyboardState(nullptr);
     const SDL_MouseButtonFlags mouse_btns = (SDL_GetWindowFlags(win.window) & SDL_WINDOW_INPUT_FOCUS) ? SDL_GetMouseState(nullptr, nullptr) : 0;
@@ -1762,7 +1827,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
         rep_rp->set_overlay_text(video_replay.help_lines(hide_ui), 2, 1);
         rep_rp->set_overlay_text({}, 2, 2);
         rep_rp->set_overlay_text({}, 2, 3);
-        render_frame(*rep_rp, cam, &rep_cam, w, h, rep_look);
+        render_frame(*rep_rp, cam, &rep_cam, w, h, rep_look, static_cast<float>(video_replay.current_seconds()));
       } else if (split_active) {
         pose_bodies();
         const int nslots = peer.scene ? 2 : 1;
@@ -1812,6 +1877,10 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
           sp_rp->set_overlay_text(exp_lines, 2, 3);
           const thps::CamView use_gv = ctx.has_camera_override ? ctx.camera_override : gv;
           thps::RenderSettings sp_st = sp_look.settings;
+          sp_st.cam_pos = use_gv.pos;
+          sp_st.cam_right = use_gv.right;
+          sp_st.cam_up = use_gv.up;
+          sp_st.time_sec = elapsed_sec;
           if (ctx.has_clip_plane) {
             for (int i = 0; i < 4; ++i) sp_st.clip_plane[i] = ctx.clip_plane[i];
           }
@@ -1848,7 +1917,7 @@ int run(thps::GlWindow& win, Options opt, thps::PlayerInputRouter* input_router,
         if (ctx.has_clip_plane) {
           for (int i = 0; i < 4; ++i) cur_look.settings.clip_plane[i] = ctx.clip_plane[i];
         }
-        render_frame(*active_rp, cam, use_game_view ? &game_view : nullptr, w, h, cur_look);
+        render_frame(*active_rp, cam, use_game_view ? &game_view : nullptr, w, h, cur_look, elapsed_sec);
       }
       if (video_rec.active() && !start_menu.is_open()) {
         const int cap_w = w & ~1;
@@ -1960,17 +2029,18 @@ int main(int argc, char** argv) {
     report("%s\n", err.c_str());
     return 1;
   }
-  if (opt.skate && opt.screenshot.empty() && opt.frames < 0 && (!opt.mode_given || opt.mode_select)) {
-    if (!run_boot_mode_select(win, &opt)) {
-      win.destroy();
-      return 0;
-    }
-  }
   thps::PlayerInputRouter input_router;
   GameSettings game_settings;
   game_settings.sound_enabled = !opt.mute;
   game_settings.new_moveset = true;
   game_settings.ghost_regular_model = opt.ghost_regular_model;
+  if (opt.skate && opt.screenshot.empty() && opt.frames < 0 && (!opt.mode_given || opt.mode_select)) {
+    if (!run_boot_mode_select(win, &opt, &game_settings.powerwash_locks)) {
+      win.destroy();
+      return 0;
+    }
+    game_settings.ghost_regular_model = opt.ghost_regular_model;
+  }
   int code = 0;
   while (true) {
     std::string next_level, next_mode;

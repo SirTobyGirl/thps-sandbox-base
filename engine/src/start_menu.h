@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -39,12 +40,30 @@ enum class BootActionKind {
   Quit,
 };
 
+// Powerwash mode level progression: level 0 starts unlocked, clearing >= 50% of level i unlocks i + 1,
+// and players/testers can confirm "Break Lock" on any locked level to enter immediately.
+struct PowerwashLockProgress {
+  static constexpr int kUnlockThresholdPct = 50;
+  std::vector<std::string> levels;
+  std::vector<uint8_t> unlocked;
+  std::vector<int> best_clean_pct;
+
+  void init(const std::vector<std::string>& lvls);
+  bool is_unlocked(size_t idx) const;
+  bool is_unlocked_name(const std::string& level) const;
+  int best_pct(size_t idx) const;
+  bool report_clean_percent(const std::string& level, int clean_pct, std::string* unlocked_level_out = nullptr);
+  void break_lock(size_t idx);
+  void break_lock_name(const std::string& level);
+};
+
 struct BootAction {
   BootActionKind kind = BootActionKind::None;
   std::string mode_id;
   std::string level;
   std::string portal_dest;  // destination level for Portal mode's spawn level-link portal
   bool ghost_regular_model = false;
+  bool broke_lock = false;
 };
 
 class BootModeMenu {
@@ -52,10 +71,12 @@ class BootModeMenu {
   void configure(std::vector<ModeEntry> modes, std::vector<std::string> levels,
                  std::string initial_level, std::string initial_mode = "none",
                  std::string initial_portal_dest = {}, bool initial_ghost_regular = false);
+  void set_powerwash_locks(const PowerwashLockProgress* locks) { pw_locks_ = locks; }
 
   size_t mode_cursor() const { return mode_cursor_; }
   size_t level_cursor() const { return level_cursor_; }
   size_t portal_dest_cursor() const { return portal_dest_cursor_; }
+  bool is_break_lock_prompt() const { return break_lock_prompt_; }
   std::string selected_mode_id() const;
   std::string selected_level() const;
   std::string selected_portal_dest() const;
@@ -66,13 +87,17 @@ class BootModeMenu {
 
  private:
   void ensure_distinct_portal_dest(int dir = 1);
+  bool is_selected_level_locked() const;
   std::vector<ModeEntry> modes_;
   std::vector<std::string> levels_;
   std::string fallback_level_;
+  const PowerwashLockProgress* pw_locks_ = nullptr;
   size_t mode_cursor_ = 0;
   size_t level_cursor_ = 0;
   size_t portal_dest_cursor_ = 0;
   bool ghost_regular_model_ = false;
+  bool break_lock_prompt_ = false;
+  size_t break_lock_cursor_ = 0;
 };
 
 enum class MenuActionKind {
@@ -100,6 +125,7 @@ struct MenuAction {
   std::string level;  // set when kind == SwitchLevel
   std::string mode;   // set when kind == SwitchMode ("none" or experiment name)
   int dir = 1;        // +1 / -1 for OptionCycleP1 / OptionCycleP2
+  bool broke_lock = false;
 };
 
 struct OptionsView {
@@ -115,13 +141,14 @@ class StartMenu {
  public:
   static constexpr size_t kMaxVisibleLevels = 10;
 
-  enum class Screen { Main, LevelSelect, PortalDestSelect, ModeSelect, Options };
+  enum class Screen { Main, LevelSelect, BreakLockConfirm, PortalDestSelect, ModeSelect, Options };
 
   void configure(std::vector<std::string> levels, std::string current_level, bool has_restart);
   void configure(std::vector<std::string> levels, std::string current_level,
                  std::vector<ModeEntry> modes, std::string current_mode, bool has_restart);
   void set_current_level(std::string level);
   void set_portal_dest(std::string level);
+  void set_powerwash_locks(const PowerwashLockProgress* locks) { pw_locks_ = locks; }
   const std::string& portal_dest() const { return portal_dest_; }
   void set_ghost_regular_model(bool regular) { ghost_regular_model_ = regular; }
   bool ghost_regular_model() const { return ghost_regular_model_; }
@@ -153,6 +180,7 @@ class StartMenu {
   void sync_portal_dest_cursor();
   void sync_mode_cursor();
   std::string current_mode_label() const;
+  bool is_level_locked(size_t idx) const;
 
   bool open_ = false;
   Screen screen_ = Screen::Main;
@@ -161,10 +189,13 @@ class StartMenu {
   std::string portal_dest_;
   std::vector<ModeEntry> modes_;
   std::string current_mode_;
+  const PowerwashLockProgress* pw_locks_ = nullptr;
   bool has_restart_ = false;
   bool ghost_regular_model_ = false;
   size_t main_cursor_ = 0;
   size_t level_cursor_ = 0;
+  size_t break_lock_level_ = 0;
+  size_t break_lock_cursor_ = 0;
   size_t portal_dest_cursor_ = 0;
   size_t mode_cursor_ = 0;
   size_t options_cursor_ = 0;

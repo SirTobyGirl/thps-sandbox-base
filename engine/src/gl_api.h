@@ -40,6 +40,7 @@ typedef char GLchar;
 
 #define GL_FALSE 0
 #define GL_TRUE 1
+#define GL_NONE 0
 #define GL_NO_ERROR 0
 #define GL_DEPTH_BUFFER_BIT 0x00000100
 #define GL_COLOR_BUFFER_BIT 0x00004000
@@ -65,6 +66,7 @@ typedef char GLchar;
 #define GL_UNSIGNED_BYTE 0x1401
 #define GL_UNSIGNED_INT 0x1405
 #define GL_FLOAT 0x1406
+#define GL_DEPTH_COMPONENT 0x1902
 #define GL_RGBA 0x1908
 #define GL_RGBA8 0x8058
 #define GL_VERSION 0x1F02
@@ -81,6 +83,8 @@ typedef char GLchar;
 #define GL_FUNC_ADD 0x8006
 #define GL_FUNC_REVERSE_SUBTRACT 0x800B
 #define GL_TEXTURE0 0x84C0
+#define GL_TEXTURE1 0x84C1
+#define GL_TEXTURE_COMPARE_MODE 0x884C
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define GL_STREAM_DRAW 0x88E0
@@ -116,6 +120,7 @@ typedef char GLchar;
   X(void, Clear, (GLbitfield mask))                                                                                      \
   X(void, ClearColor, (GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha))                                         \
   X(void, ClearDepthf, (GLfloat d))                                                                                      \
+  X(void, ColorMask, (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha))                                  \
   X(void, CompileShader, (GLuint shader))                                                                                \
   X(GLuint, CreateProgram, (void))                                                                                       \
   X(GLuint, CreateShader, (GLenum type))                                                                                 \
@@ -132,6 +137,7 @@ typedef char GLchar;
   X(void, DepthMask, (GLboolean flag))                                                                                   \
   X(void, Disable, (GLenum cap))                                                                                         \
   X(void, DrawArrays, (GLenum mode, GLint first, GLsizei count))                                                         \
+  X(void, DrawBuffers, (GLsizei n, const GLenum* bufs))                                                                  \
   X(void, DrawElements, (GLenum mode, GLsizei count, GLenum type, const void* indices))                                  \
   X(void, Enable, (GLenum cap))                                                                                          \
   X(void, EnableVertexAttribArray, (GLuint index))                                                                       \
@@ -153,9 +159,11 @@ typedef char GLchar;
   X(void, GetShaderiv, (GLuint shader, GLenum pname, GLint* params))                                                     \
   X(const GLubyte*, GetString, (GLenum name))                                                                            \
   X(GLint, GetUniformLocation, (GLuint program, const GLchar* name))                                                     \
+  X(GLboolean, IsEnabled, (GLenum cap))                                                                                  \
   X(void, LinkProgram, (GLuint program))                                                                                 \
   X(void, PixelStorei, (GLenum pname, GLint param))                                                                      \
   X(void, PolygonOffset, (GLfloat factor, GLfloat units))                                                                \
+  X(void, ReadBuffer, (GLenum src))                                                                                      \
   X(void, ReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels))       \
   X(void, RenderbufferStorage, (GLenum target, GLenum internalformat, GLsizei width, GLsizei height))                    \
   X(void, SamplerParameteri, (GLuint sampler, GLenum pname, GLint param))                                                \
@@ -166,10 +174,12 @@ typedef char GLchar;
   X(void, TexParameteri, (GLenum target, GLenum pname, GLint param))                                                     \
   X(void, TexSubImage2D, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height,       \
                           GLenum format, GLenum type, const void* pixels))                                               \
+  X(void, Uniform1f, (GLint location, GLfloat v0))                                                                       \
   X(void, Uniform1i, (GLint location, GLint v0))                                                                         \
   X(void, Uniform2f, (GLint location, GLfloat v0, GLfloat v1))                                                           \
   X(void, Uniform3f, (GLint location, GLfloat v0, GLfloat v1, GLfloat v2))                                               \
   X(void, Uniform4f, (GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3))                                   \
+  X(void, Uniform4fv, (GLint location, GLsizei count, const GLfloat* value))                                             \
   X(void, UniformMatrix4fv, (GLint location, GLsizei count, GLboolean transpose, const GLfloat* value))                  \
   X(void, UseProgram, (GLuint program))                                                                                  \
   X(void, VertexAttrib3f, (GLuint index, GLfloat x, GLfloat y, GLfloat z))                                               \
@@ -200,6 +210,7 @@ THPS_GL_LIST(THPS_GL_DECL)
 #define glClear thps_glClear
 #define glClearColor thps_glClearColor
 #define glClearDepthf thps_glClearDepthf
+#define glColorMask thps_glColorMask
 #define glCompileShader thps_glCompileShader
 #define glCreateProgram thps_glCreateProgram
 #define glCreateShader thps_glCreateShader
@@ -216,6 +227,7 @@ THPS_GL_LIST(THPS_GL_DECL)
 #define glDepthMask thps_glDepthMask
 #define glDisable thps_glDisable
 #define glDrawArrays thps_glDrawArrays
+#define glDrawBuffers thps_glDrawBuffers
 #define glDrawElements thps_glDrawElements
 #define glEnable thps_glEnable
 #define glEnableVertexAttribArray thps_glEnableVertexAttribArray
@@ -237,9 +249,11 @@ THPS_GL_LIST(THPS_GL_DECL)
 #define glGetShaderiv thps_glGetShaderiv
 #define glGetString thps_glGetString
 #define glGetUniformLocation thps_glGetUniformLocation
+#define glIsEnabled thps_glIsEnabled
 #define glLinkProgram thps_glLinkProgram
 #define glPixelStorei thps_glPixelStorei
 #define glPolygonOffset thps_glPolygonOffset
+#define glReadBuffer thps_glReadBuffer
 #define glReadPixels thps_glReadPixels
 #define glRenderbufferStorage thps_glRenderbufferStorage
 #define glSamplerParameteri thps_glSamplerParameteri
@@ -248,10 +262,12 @@ THPS_GL_LIST(THPS_GL_DECL)
 #define glTexImage2D thps_glTexImage2D
 #define glTexParameteri thps_glTexParameteri
 #define glTexSubImage2D thps_glTexSubImage2D
+#define glUniform1f thps_glUniform1f
 #define glUniform1i thps_glUniform1i
 #define glUniform2f thps_glUniform2f
 #define glUniform3f thps_glUniform3f
 #define glUniform4f thps_glUniform4f
+#define glUniform4fv thps_glUniform4fv
 #define glUniformMatrix4fv thps_glUniformMatrix4fv
 #define glUseProgram thps_glUseProgram
 #define glVertexAttrib3f thps_glVertexAttrib3f

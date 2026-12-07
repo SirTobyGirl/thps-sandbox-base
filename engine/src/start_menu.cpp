@@ -57,6 +57,99 @@ std::vector<ModeEntry> build_mode_list(const std::vector<std::string>& registere
   return modes;
 }
 
+// ---- PowerwashLockProgress ----
+
+namespace {
+bool is_warehouse_plus_alias(const std::string& l) {
+  return l == "warehouse+" || l == "warehouse +" || l == "warehouse_plus" || l == "skware+";
+}
+
+std::string canonical_level_key(const std::string& raw) {
+  const std::string l = to_lower(raw);
+  if (l == "warehouse") return "skware";
+  if (is_warehouse_plus_alias(l)) return "warehouse+";
+  return l;
+}
+
+std::string level_display_name(const std::string& raw) {
+  const std::string l = to_lower(raw);
+  if (is_warehouse_plus_alias(l)) return "WAREHOUSE +";
+  return to_upper(raw);
+}
+
+bool same_level_name(const std::string& a, const std::string& b) {
+  return canonical_level_key(a) == canonical_level_key(b);
+}
+}  // namespace
+
+void PowerwashLockProgress::init(const std::vector<std::string>& lvls) {
+  if (levels == lvls && unlocked.size() == lvls.size() && best_clean_pct.size() == lvls.size()) {
+    if (!unlocked.empty()) unlocked[0] = 1;
+    return;
+  }
+  // Preserve any existing unlocks/progress for matching level names when refreshing the list.
+  std::vector<uint8_t> next_unlocked(lvls.size(), 0);
+  std::vector<int> next_best(lvls.size(), 0);
+  if (!next_unlocked.empty()) next_unlocked[0] = 1;
+  for (size_t i = 0; i < lvls.size(); ++i) {
+    for (size_t j = 0; j < levels.size(); ++j) {
+      if (same_level_name(lvls[i], levels[j])) {
+        if (j < unlocked.size() && unlocked[j]) next_unlocked[i] = 1;
+        if (j < best_clean_pct.size()) next_best[i] = std::max(next_best[i], best_clean_pct[j]);
+        break;
+      }
+    }
+  }
+  levels = lvls;
+  unlocked = std::move(next_unlocked);
+  best_clean_pct = std::move(next_best);
+}
+
+bool PowerwashLockProgress::is_unlocked(size_t idx) const {
+  if (idx == 0) return true;
+  if (idx >= unlocked.size()) return true;
+  return unlocked[idx] != 0;
+}
+
+bool PowerwashLockProgress::is_unlocked_name(const std::string& level) const {
+  for (size_t i = 0; i < levels.size(); ++i) {
+    if (same_level_name(levels[i], level)) return is_unlocked(i);
+  }
+  return true;
+}
+
+int PowerwashLockProgress::best_pct(size_t idx) const {
+  return idx < best_clean_pct.size() ? best_clean_pct[idx] : 0;
+}
+
+bool PowerwashLockProgress::report_clean_percent(const std::string& level, int clean_pct, std::string* unlocked_level_out) {
+  const int pct = std::clamp(clean_pct, 0, 100);
+  for (size_t i = 0; i < levels.size(); ++i) {
+    if (!same_level_name(levels[i], level)) continue;
+    if (i < best_clean_pct.size()) best_clean_pct[i] = std::max(best_clean_pct[i], pct);
+    if (pct >= kUnlockThresholdPct && i + 1 < unlocked.size() && unlocked[i + 1] == 0) {
+      unlocked[i + 1] = 1;
+      if (unlocked_level_out) *unlocked_level_out = levels[i + 1];
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+void PowerwashLockProgress::break_lock(size_t idx) {
+  if (idx < unlocked.size()) unlocked[idx] = 1;
+}
+
+void PowerwashLockProgress::break_lock_name(const std::string& level) {
+  for (size_t i = 0; i < levels.size(); ++i) {
+    if (same_level_name(levels[i], level)) {
+      break_lock(i);
+      return;
+    }
+  }
+}
+
 void BootModeMenu::configure(std::vector<ModeEntry> modes, std::vector<std::string> levels,
                              std::string initial_level, std::string initial_mode,
                              std::string initial_portal_dest, bool initial_ghost_regular) {
@@ -65,6 +158,8 @@ void BootModeMenu::configure(std::vector<ModeEntry> modes, std::vector<std::stri
   levels_ = std::move(levels);
   fallback_level_ = std::move(initial_level);
   ghost_regular_model_ = initial_ghost_regular;
+  break_lock_prompt_ = false;
+  break_lock_cursor_ = 0;
 
   mode_cursor_ = 0;
   const std::string want_mode = to_lower(initial_mode);
@@ -76,11 +171,8 @@ void BootModeMenu::configure(std::vector<ModeEntry> modes, std::vector<std::stri
   }
 
   level_cursor_ = 0;
-  const std::string want_lvl = to_lower(fallback_level_);
-  const std::string alias_lvl = (want_lvl == "warehouse") ? "skware" : want_lvl;
   for (size_t i = 0; i < levels_.size(); ++i) {
-    const std::string l = to_lower(levels_[i]);
-    if (l == want_lvl || l == alias_lvl) {
+    if (same_level_name(levels_[i], fallback_level_)) {
       level_cursor_ = i;
       break;
     }
@@ -88,11 +180,8 @@ void BootModeMenu::configure(std::vector<ModeEntry> modes, std::vector<std::stri
 
   portal_dest_cursor_ = levels_.size() > 1 ? (level_cursor_ + 1) % levels_.size() : 0;
   if (!initial_portal_dest.empty()) {
-    const std::string want_dest = to_lower(initial_portal_dest);
-    const std::string alias_dest = (want_dest == "warehouse") ? "skware" : want_dest;
     for (size_t i = 0; i < levels_.size(); ++i) {
-      const std::string l = to_lower(levels_[i]);
-      if (l == want_dest || l == alias_dest) {
+      if (same_level_name(levels_[i], initial_portal_dest)) {
         portal_dest_cursor_ = i;
         break;
       }
@@ -127,10 +216,40 @@ std::string BootModeMenu::selected_portal_dest() const {
   return {};
 }
 
+bool BootModeMenu::is_selected_level_locked() const {
+  if (!pw_locks_ || selected_mode_id() != "powerwash" || levels_.empty()) return false;
+  return !pw_locks_->is_unlocked(level_cursor_ % levels_.size());
+}
+
 BootAction BootModeMenu::on_key(MenuKey key) {
   const size_t n_modes = modes_.size();
   if (n_modes == 0) return {};
   if (mode_cursor_ >= n_modes) mode_cursor_ = 0;
+
+  if (break_lock_prompt_) {
+    switch (key) {
+      case MenuKey::Up:
+      case MenuKey::Down:
+      case MenuKey::Left:
+      case MenuKey::Right:
+        break_lock_cursor_ = 1 - (break_lock_cursor_ & 1u);
+        return {};
+      case MenuKey::Confirm:
+      case MenuKey::Toggle:
+        break_lock_prompt_ = false;
+        if (break_lock_cursor_ == 0) {
+          return {BootActionKind::Start, selected_mode_id(), selected_level(), selected_portal_dest(), ghost_regular_model_, true};
+        }
+        return {};
+      case MenuKey::Back:
+        break_lock_prompt_ = false;
+        return {};
+      case MenuKey::CycleAltPrev:
+      case MenuKey::CycleAltNext:
+        return {};
+    }
+    return {};
+  }
 
   switch (key) {
     case MenuKey::Up:
@@ -169,15 +288,37 @@ BootAction BootModeMenu::on_key(MenuKey key) {
       return {};
     case MenuKey::Confirm:
     case MenuKey::Toggle:
-      return {BootActionKind::Start, selected_mode_id(), selected_level(), selected_portal_dest(), ghost_regular_model_};
+      if (is_selected_level_locked()) {
+        break_lock_prompt_ = true;
+        break_lock_cursor_ = 0;
+        return {};
+      }
+      return {BootActionKind::Start, selected_mode_id(), selected_level(), selected_portal_dest(), ghost_regular_model_, false};
     case MenuKey::Back:
-      return {BootActionKind::Quit, {}, {}, {}, false};
+      return {BootActionKind::Quit, {}, {}, {}, false, false};
   }
   return {};
 }
 
 std::vector<std::string> BootModeMenu::render_lines() const {
   std::vector<std::string> out;
+  if (break_lock_prompt_) {
+    const std::string lvl = level_display_name(selected_level());
+    const size_t idx = !levels_.empty() ? (level_cursor_ % levels_.size()) : 0;
+    const std::string prev = (idx > 0 && idx < levels_.size()) ? level_display_name(levels_[idx - 1]) : "PREVIOUS LEVEL";
+    out.push_back("=== LEVEL LOCKED ===");
+    out.push_back(lvl + " IS LOCKED IN POWERWASH MODE");
+    out.push_back("CLEAR 50% OF " + prev + " TO UNLOCK");
+    out.push_back("");
+    out.push_back("[TEST OVERRIDE] BREAK LOCK AND ENTER?");
+    out.push_back("");
+    out.push_back(std::string(break_lock_cursor_ == 0 ? "> " : "  ") + "YES - BREAK LOCK & PLAY");
+    out.push_back(std::string(break_lock_cursor_ == 1 ? "> " : "  ") + "NO  - CANCEL");
+    out.push_back("");
+    out.push_back("ENTER / A CONFIRM   ESC / B BACK");
+    return out;
+  }
+
   out.push_back("=== THPS SANDBOX ===");
   out.push_back("SELECT GAME MODE");
   out.push_back("");
@@ -193,14 +334,24 @@ std::vector<std::string> BootModeMenu::render_lines() const {
   out.push_back("");
   const std::string lvl = selected_level();
   if (!levels_.empty()) {
-    out.push_back("LEVEL: < " + to_upper(lvl) + " >  (" + std::to_string(level_cursor_ + 1) + "/" +
-                  std::to_string(levels_.size()) + ")");
+    std::string lrow = "LEVEL: < " + level_display_name(lvl) + " >  (" + std::to_string(level_cursor_ + 1) + "/" +
+                       std::to_string(levels_.size()) + ")";
+    if (pw_locks_ && selected_mode_id() == "powerwash") {
+      const size_t idx = level_cursor_ % levels_.size();
+      if (pw_locks_->is_unlocked(idx)) {
+        const int bp = pw_locks_->best_pct(idx);
+        lrow += bp > 0 ? ("  [UNLOCKED " + std::to_string(bp) + "%]") : "  [UNLOCKED]";
+      } else {
+        lrow += "  [LOCKED]";
+      }
+    }
+    out.push_back(std::move(lrow));
   } else if (!lvl.empty()) {
-    out.push_back("LEVEL: " + to_upper(lvl));
+    out.push_back("LEVEL: " + level_display_name(lvl));
   }
   const bool portal_selected = (selected_mode_id() == "portal");
   if (portal_selected && levels_.size() > 1) {
-    out.push_back("PORTAL LINK: < " + to_upper(selected_portal_dest()) + " >  (Q/E OR L1/R1)");
+    out.push_back("PORTAL LINK: < " + level_display_name(selected_portal_dest()) + " >  (Q/E OR L1/R1)");
   }
   if (selected_mode_id() == "ghosts") {
     out.push_back(std::string("GHOST MODEL: < ") + (ghost_regular_model_ ? "TONY HAWK" : "TRANSLUCENT") +
@@ -277,11 +428,8 @@ std::vector<StartMenu::MainItem> StartMenu::main_items() const {
 
 void StartMenu::sync_level_cursor() {
   level_cursor_ = 0;
-  const std::string want = to_lower(current_level_);
-  const std::string alias = (want == "warehouse") ? "skware" : want;
   for (size_t i = 0; i < levels_.size(); ++i) {
-    const std::string l = to_lower(levels_[i]);
-    if (l == want || l == alias) {
+    if (same_level_name(levels_[i], current_level_)) {
       level_cursor_ = i;
       return;
     }
@@ -290,11 +438,8 @@ void StartMenu::sync_level_cursor() {
 
 void StartMenu::sync_portal_dest_cursor() {
   portal_dest_cursor_ = 0;
-  const std::string want = to_lower(portal_dest_);
-  const std::string alias = (want == "warehouse") ? "skware" : want;
   for (size_t i = 0; i < levels_.size(); ++i) {
-    const std::string l = to_lower(levels_[i]);
-    if (l == want || l == alias) {
+    if (same_level_name(levels_[i], portal_dest_)) {
       portal_dest_cursor_ = i;
       return;
     }
@@ -316,6 +461,11 @@ std::string StartMenu::current_mode_label() const {
     if (m.id == current_mode_) return m.label;
   }
   return current_mode_.empty() ? "CUSTOM" : to_upper(current_mode_);
+}
+
+bool StartMenu::is_level_locked(size_t idx) const {
+  if (!pw_locks_ || current_mode_ != "powerwash" || idx >= levels_.size()) return false;
+  return !pw_locks_->is_unlocked_name(levels_[idx]);
 }
 
 MenuAction StartMenu::on_key(MenuKey key) {
@@ -409,14 +559,44 @@ MenuAction StartMenu::on_key(MenuKey key) {
         return {};
       case MenuKey::Confirm:
         if (level_cursor_ < levels_.size()) {
+          if (is_level_locked(level_cursor_)) {
+            break_lock_level_ = level_cursor_;
+            break_lock_cursor_ = 0;
+            screen_ = Screen::BreakLockConfirm;
+            return {};
+          }
           const std::string chosen = levels_[level_cursor_];
           close();
-          return {MenuActionKind::SwitchLevel, chosen, {}};
+          return {MenuActionKind::SwitchLevel, chosen, {}, 1, false};
         }
         screen_ = Screen::Main;
         return {};
       case MenuKey::Left:
       case MenuKey::Right:
+      case MenuKey::CycleAltPrev:
+      case MenuKey::CycleAltNext:
+      case MenuKey::Toggle:
+        return {};
+    }
+  } else if (screen_ == Screen::BreakLockConfirm) {
+    switch (key) {
+      case MenuKey::Up:
+      case MenuKey::Down:
+      case MenuKey::Left:
+      case MenuKey::Right:
+        break_lock_cursor_ = 1 - (break_lock_cursor_ & 1u);
+        return {};
+      case MenuKey::Back:
+        screen_ = Screen::LevelSelect;
+        return {};
+      case MenuKey::Confirm:
+        if (break_lock_cursor_ == 0 && break_lock_level_ < levels_.size()) {
+          const std::string chosen = levels_[break_lock_level_];
+          close();
+          return {MenuActionKind::SwitchLevel, chosen, {}, 1, true};
+        }
+        screen_ = Screen::LevelSelect;
+        return {};
       case MenuKey::CycleAltPrev:
       case MenuKey::CycleAltNext:
       case MenuKey::Toggle:
@@ -439,10 +619,7 @@ MenuAction StartMenu::on_key(MenuKey key) {
       case MenuKey::Confirm:
         if (portal_dest_cursor_ < levels_.size()) {
           const std::string chosen = levels_[portal_dest_cursor_];
-          const std::string cur_l = to_lower(current_level_);
-          const std::string cur_alias = (cur_l == "warehouse") ? "skware" : cur_l;
-          const std::string ch_l = to_lower(chosen);
-          if (ch_l == cur_l || ch_l == cur_alias) {
+          if (same_level_name(chosen, current_level_)) {
             status_ = "pick a different level";
             return {};
           }
@@ -549,7 +726,7 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
   if (screen_ == Screen::Main) {
     out.push_back("=== START MENU ===");
     if (!current_level_.empty()) {
-      std::string hdr = "LEVEL: " + to_upper(current_level_);
+      std::string hdr = "LEVEL: " + level_display_name(current_level_);
       if (!modes_.empty()) hdr += "  |  MODE: " + current_mode_label();
       out.push_back(std::move(hdr));
     }
@@ -569,7 +746,7 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
           out.push_back(pfx + "LEVEL SELECT (" + std::to_string(levels_.size()) + ")");
           break;
         case MainItem::PortalDest:
-          out.push_back(pfx + "PORTAL LINK (" + (portal_dest_.empty() ? "NONE" : to_upper(portal_dest_)) + ")");
+          out.push_back(pfx + "PORTAL LINK (" + (portal_dest_.empty() ? "NONE" : level_display_name(portal_dest_)) + ")");
           break;
         case MainItem::GhostModel:
           out.push_back(pfx + std::string("GHOST MODEL: < ") + (ghost_regular_model_ ? "TONY HAWK" : "TRANSLUCENT") + " >");
@@ -623,8 +800,17 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
     if (first > 0) out.push_back("  ^ MORE ^");
     for (size_t i = first; i < last; ++i) {
       const std::string pfx = (i == level_cursor_) ? "> " : "  ";
-      std::string row = pfx + to_upper(levels_[i]);
-      if (levels_[i] == current_level_) row += "  [CURRENT]";
+      std::string row = pfx + level_display_name(levels_[i]);
+      if (same_level_name(levels_[i], current_level_)) row += "  [CURRENT]";
+      if (pw_locks_ && current_mode_ == "powerwash") {
+        if (!pw_locks_->is_unlocked_name(levels_[i])) {
+          row += "  [LOCKED]";
+        } else {
+          const int bp = pw_locks_->best_pct(i);
+          if (bp > 0) row += "  (" + std::to_string(bp) + "% CLEAN)";
+          else if (!same_level_name(levels_[i], current_level_)) row += "  [UNLOCKED]";
+        }
+      }
       out.push_back(std::move(row));
     }
     if (last < total) out.push_back("  v MORE v");
@@ -633,6 +819,22 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
     out.push_back(std::string(level_cursor_ == total ? "> " : "  ") + "BACK");
     out.push_back("");
     out.push_back("UP/DOWN MOVE   ENTER LOAD   ESC BACK");
+    return out;
+  }
+
+  if (screen_ == Screen::BreakLockConfirm) {
+    const std::string chosen = break_lock_level_ < levels_.size() ? level_display_name(levels_[break_lock_level_]) : "LEVEL";
+    const std::string prev = (break_lock_level_ > 0 && break_lock_level_ < levels_.size())
+                                 ? level_display_name(levels_[break_lock_level_ - 1])
+                                 : "PREVIOUS LEVEL";
+    out.push_back("=== LEVEL LOCKED ===");
+    out.push_back(chosen + " IS LOCKED (CLEAR 50% OF " + prev + ")");
+    out.push_back("[TEST OVERRIDE] BREAK LOCK AND ENTER?");
+    out.push_back("");
+    out.push_back(std::string(break_lock_cursor_ == 0 ? "> " : "  ") + "YES - BREAK LOCK & ENTER");
+    out.push_back(std::string(break_lock_cursor_ == 1 ? "> " : "  ") + "NO  - BACK");
+    out.push_back("");
+    out.push_back("UP/DOWN MOVE   ENTER CONFIRM   ESC BACK");
     return out;
   }
 
@@ -651,18 +853,12 @@ std::vector<std::string> StartMenu::render_lines(bool recording, double rec_seco
       }
     }
     const size_t last = first + window;
-    const std::string cur_l = to_lower(current_level_);
-    const std::string cur_alias = (cur_l == "warehouse") ? "skware" : cur_l;
-    const std::string dst_l = to_lower(portal_dest_);
-    const std::string dst_alias = (dst_l == "warehouse") ? "skware" : dst_l;
-
     if (first > 0) out.push_back("  ^ MORE ^");
     for (size_t i = first; i < last; ++i) {
       const std::string pfx = (i == portal_dest_cursor_) ? "> " : "  ";
-      const std::string l = to_lower(levels_[i]);
-      std::string row = pfx + to_upper(levels_[i]);
-      if (l == cur_l || l == cur_alias) row += "  [HERE]";
-      else if (l == dst_l || l == dst_alias) row += "  [LINKED]";
+      std::string row = pfx + level_display_name(levels_[i]);
+      if (same_level_name(levels_[i], current_level_)) row += "  [HERE]";
+      else if (same_level_name(levels_[i], portal_dest_)) row += "  [LINKED]";
       out.push_back(std::move(row));
     }
     if (last < total) out.push_back("  v MORE v");

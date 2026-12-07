@@ -335,6 +335,87 @@ int main() {
     check(contains_substr(sm.render_lines(false, 0.0), "> GHOST MODEL: < TONY HAWK >"), "pause menu reflects Tony Hawk model");
   }
 
+  // Powerwash Level Locks (50% clean unlocks next) + "Break Lock" confirmation in BootModeMenu & StartMenu.
+  {
+    thps::PowerwashLockProgress locks;
+    locks.init({"skware", "skschl", "skmall"});
+    check(locks.is_unlocked(0), "Powerwash level 0 (skware) starts unlocked");
+    check(!locks.is_unlocked(1) && !locks.is_unlocked(2), "Powerwash levels 1+ start locked");
+
+    std::string unlocked_name;
+    check(!locks.report_clean_percent("skware", 49, &unlocked_name), "49% clean does not unlock next level yet");
+    check(!locks.is_unlocked(1), "skschl still locked at 49%");
+    check(locks.report_clean_percent("skware", 50, &unlocked_name), "50% clean unlocks next level!");
+    check(unlocked_name == "skschl" && locks.is_unlocked(1) && !locks.is_unlocked(2),
+          "50% on skware unlocks skschl while skmall stays locked");
+
+    const auto modes = thps::build_mode_list({"paint", "powerwash"});
+    thps::BootModeMenu bm;
+    bm.configure(modes, {"skware", "skschl", "skmall"}, "skware", "powerwash");
+    bm.set_powerwash_locks(&locks);
+    bm.on_key(MenuKey::Right);  // skschl (unlocked)
+    check(contains_substr(bm.render_lines(), "[UNLOCKED]"), "BootModeMenu marks unlocked Powerwash level");
+    bm.on_key(MenuKey::Right);  // skmall (locked)
+    check(contains_substr(bm.render_lines(), "[LOCKED]"), "BootModeMenu marks locked Powerwash level");
+
+    // Confirm on locked level opens Break Lock prompt instead of starting immediately.
+    thps::BootAction a_lock = bm.on_key(MenuKey::Confirm);
+    check(a_lock.kind == thps::BootActionKind::None && bm.is_break_lock_prompt(),
+          "Confirm on locked BootModeMenu level opens Break Lock confirm");
+    check(contains_substr(bm.render_lines(), "YES - BREAK LOCK & PLAY"), "Break Lock prompt renders YES option");
+    // Cancel returns cleanly.
+    bm.on_key(MenuKey::Down);  // NO
+    thps::BootAction a_no = bm.on_key(MenuKey::Confirm);
+    check(a_no.kind == thps::BootActionKind::None && !bm.is_break_lock_prompt(), "NO cancels Break Lock prompt");
+    // Open again and confirm YES -> breaks lock and enters!
+    bm.on_key(MenuKey::Confirm);
+    thps::BootAction a_yes = bm.on_key(MenuKey::Confirm);
+    check(a_yes.kind == thps::BootActionKind::Start && a_yes.level == "skmall" && a_yes.broke_lock,
+          "YES on Break Lock starts locked level with broke_lock=true");
+
+    // Pause StartMenu Level Select shows [LOCKED] and opens BreakLockConfirm screen.
+    StartMenu sm;
+    sm.configure({"skware", "skschl", "skmall"}, "skware", modes, "powerwash", true);
+    sm.set_powerwash_locks(&locks);
+    sm.open();
+    sm.on_key(MenuKey::Down);  // Restart
+    sm.on_key(MenuKey::Down);  // Level Select
+    sm.on_key(MenuKey::Confirm);
+    check(sm.screen() == StartMenu::Screen::LevelSelect, "entered LevelSelect in Powerwash");
+    check(contains_substr(sm.render_lines(false, 0.0), "SKMALL  [LOCKED]"), "LevelSelect shows [LOCKED] on skmall");
+    sm.on_key(MenuKey::Down);  // skschl
+    sm.on_key(MenuKey::Down);  // skmall (locked)
+    MenuAction ma_lock = sm.on_key(MenuKey::Confirm);
+    check(ma_lock.kind == MenuActionKind::None && sm.screen() == StartMenu::Screen::BreakLockConfirm,
+          "Confirm on locked level in StartMenu opens BreakLockConfirm");
+    check(contains_substr(sm.render_lines(false, 0.0), "YES - BREAK LOCK & ENTER"),
+          "StartMenu BreakLockConfirm shows YES option");
+    MenuAction ma_yes = sm.on_key(MenuKey::Confirm);
+    check(ma_yes.kind == MenuActionKind::SwitchLevel && ma_yes.level == "skmall" && ma_yes.broke_lock,
+          "Confirming YES emits SwitchLevel with broke_lock=true");
+  }
+
+  // 11) Warehouse + ("warehouse+") appears as a distinct level from regular Warehouse ("skware") and displays "WAREHOUSE +"
+  {
+    const auto modes = thps::build_mode_list({"paint"});
+    thps::BootModeMenu bm;
+    bm.configure(modes, {"skschl", "skware", "warehouse+"}, "warehouse+");
+    check(bm.selected_level() == "warehouse+", "BootModeMenu selects warehouse+ distinctly from skware");
+    check(contains_substr(bm.render_lines(), "LEVEL: < WAREHOUSE + >"), "BootModeMenu displays WAREHOUSE +");
+    bm.on_key(MenuKey::Left);
+    check(bm.selected_level() == "skware", "Left from warehouse+ selects classic skware");
+
+    StartMenu sm;
+    sm.configure({"skschl", "skware", "warehouse+"}, "warehouse+", modes, "none", true);
+    sm.open();
+    check(contains_substr(sm.render_lines(false, 0.0), "LEVEL: WAREHOUSE +"), "StartMenu header displays WAREHOUSE +");
+    sm.on_key(MenuKey::Down);  // Restart
+    sm.on_key(MenuKey::Down);  // Level Select
+    sm.on_key(MenuKey::Confirm);
+    check(sm.level_cursor() == 2, "LevelSelect pre-selects warehouse+");
+    check(contains_substr(sm.render_lines(false, 0.0), "> WAREHOUSE +  [CURRENT]"), "LevelSelect highlights WAREHOUSE +");
+  }
+
   if (failures > 0) {
     std::fprintf(stderr, "start_menu_headless: %d failure(s)\n", failures);
     return 1;
