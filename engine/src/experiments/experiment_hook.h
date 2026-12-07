@@ -94,6 +94,8 @@ struct Context {
   // Video Replay bridge: ghost poses recorded each tick & injected back during replay playback.
   mutable std::vector<GhostSnapshot> ghost_snapshots;
   bool ghost_regular_model = false;   // Ghosts mode: draw solid textured Tony Hawk instead of translucent ghost
+  mutable int powerwash_clean_pct = 0;         // Powerwash mode: live level clean % (50% unlocks next level)
+  mutable std::string powerwash_unlock_banner; // Powerwash mode: newly unlocked level name banner from host
   bool replay_active = false;
   const std::vector<GhostSnapshot>* replay_ghosts = nullptr;
   Vec3 replay_cam_pos{0.0f, 0.0f, 0.0f};

@@ -1,6 +1,7 @@
 // THPS-Powerwash GLES 3.0 shader lint and offscreen draw smoke test (no disc, no window).
-// Compiles kGrimeVert/kGrimeFrag and kSprayVert/kSprayFrag in a real GLES 3.0 context via thps::build_program
-// (per AGENTS.md Rule 2) and verifies PowerwashGl renders brown/grey grime, clears it when washed, and renders water spray.
+// Compiles kGrimeVert/kGrimeFrag (multi-stain), kSprayVert/kSprayFrag (spray + runoff), and
+// kPhotoVert/kPhotoFrag (helicopter timelapse playback) in a real GLES 3.0 context via thps::build_program
+// and verifies PowerwashGl renders multi-stain splots, clears them, captures helicopter photos, and plays them back.
 #include <SDL3/SDL.h>
 
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include "experiments/powerwash/powerwash_shader.h"
 #include "experiments/powerwash/powerwash_sim.h"
 #include "gl_context.h"
+#include "png.h"
 #include "renderer.h"
 
 namespace pw = thps::experiments::powerwash;
@@ -49,7 +51,9 @@ int main() {
   if (!check_es300_source("kGrimeVert", pw::kGrimeVert) ||
       !check_es300_source("kGrimeFrag", pw::kGrimeFrag) ||
       !check_es300_source("kSprayVert", pw::kSprayVert) ||
-      !check_es300_source("kSprayFrag", pw::kSprayFrag)) {
+      !check_es300_source("kSprayFrag", pw::kSprayFrag) ||
+      !check_es300_source("kPhotoVert", pw::kPhotoVert) ||
+      !check_es300_source("kPhotoFrag", pw::kPhotoFrag)) {
     return 1;
   }
 
@@ -63,31 +67,29 @@ int main() {
 
   std::string err;
   thps::GlWindow win;
-  if (!win.create("powerwash_shader_check", 64, 64, true, &err)) {
+  const int W = 256, H = 144;
+  if (!win.create("powerwash_shader_check", W, H, true, &err)) {
     std::fprintf(stderr, "FAIL: no GLES 3.0 context for powerwash shader check: %s\n", err.c_str());
     return 1;
   }
 
-  // 2. Compile & link both shader programs directly through thps::build_program.
-  const GLuint p_grime = thps::build_program(pw::kGrimeVert, pw::kGrimeFrag, &err);
-  if (!p_grime) {
-    std::fprintf(stderr, "FAIL: powerwash grime shader build_program: %s\n", err.c_str());
-    win.destroy();
-    return 1;
+  // 2. Compile & link all 3 shader programs directly through thps::build_program.
+  for (const auto& pair : std::vector<std::pair<const char*, const char*>>{
+           {pw::kGrimeVert, pw::kGrimeFrag},
+           {pw::kSprayVert, pw::kSprayFrag},
+           {pw::kPhotoVert, pw::kPhotoFrag}}) {
+    const GLuint prog = thps::build_program(pair.first, pair.second, &err);
+    if (!prog) {
+      std::fprintf(stderr, "FAIL: powerwash shader build_program: %s\n", err.c_str());
+      win.destroy();
+      return 1;
+    }
+    glDeleteProgram(prog);
   }
-  glDeleteProgram(p_grime);
 
-  const GLuint p_spray = thps::build_program(pw::kSprayVert, pw::kSprayFrag, &err);
-  if (!p_spray) {
-    std::fprintf(stderr, "FAIL: powerwash spray shader build_program: %s\n", err.c_str());
-    win.destroy();
-    return 1;
-  }
-  glDeleteProgram(p_spray);
-
-  // 3. Offscreen render test: dirty floor -> wash center -> verify grime clears + water spray draws cleanly.
+  // 3. Offscreen render test: multi-stain splots -> helicopter capture -> wash -> combo spray -> timelapse playback.
   thps::OffscreenTarget target;
-  if (!target.create(64, 64, &err)) {
+  if (!target.create(W, H, &err)) {
     std::fprintf(stderr, "FAIL: offscreen target: %s\n", err.c_str());
     win.destroy();
     return 1;
@@ -103,7 +105,7 @@ int main() {
 
   // Synthetic CW floor at y = 0 in left-handed Y-up (+Y outward).
   std::vector<ThpsVertex> verts(4);
-  const float coords[4][3] = {{-200.0f, 0.0f, -200.0f}, {-200.0f, 0.0f, 200.0f}, {200.0f, 0.0f, 200.0f}, {200.0f, 0.0f, -200.0f}};
+  const float coords[4][3] = {{-220.0f, 0.0f, -220.0f}, {-220.0f, 0.0f, 220.0f}, {220.0f, 0.0f, 220.0f}, {220.0f, 0.0f, -220.0f}};
   for (int i = 0; i < 4; ++i) {
     verts[static_cast<size_t>(i)].pos[0] = coords[i][0];
     verts[static_cast<size_t>(i)].pos[1] = coords[i][1];
@@ -122,35 +124,52 @@ int main() {
   sim.build_from_mesh(verts, indices, batches);
 
   thps::CamView cam;
-  cam.pos = {0.0f, 120.0f, -90.0f};
-  cam.fwd = thps::normalize(thps::Vec3{0.0f, -0.8f, 0.6f});
-  cam.right = thps::normalize(thps::cross({0.0f, 1.0f, 0.0f}, cam.fwd));
-  cam.up = thps::cross(cam.fwd, cam.right);
-  const thps::Mat4 vp = thps::perspective(1.0472f, 1.0f, 4.0f, 10000.0f) * cam.view();
+  thps::Mat4 vp;
+  sim.compute_helicopter_camera(&cam, &vp, static_cast<float>(W) / static_cast<float>(H));
 
-  auto render_once = [&]() {
+  auto render_once = [&](bool draw_photo) {
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
-    glViewport(0, 0, 64, 64);
+    glViewport(0, 0, W, H);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClearDepthf(1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    pwgl.draw(vp, cam, sim);
+    if (draw_photo) {
+      pwgl.draw_timelapse_photo(0);
+    } else {
+      pwgl.draw(vp, cam, sim);
+    }
     return target.read_rgba_top_first();
   };
 
-  // Frame 1: 100% dirty floor should paint substantial brown/grey grime pixels.
-  const std::vector<uint8_t> dirty_px = render_once();
+  // Frame 1: ~70% multi-stain splots (Radioactive, Mud, Grime, Graffiti) + capture 0% helicopter photo!
+  const std::vector<uint8_t> dirty_px = render_once(false);
   const size_t dirty_lit = count_lit_pixels(dirty_px);
+  const bool cap_ok = pwgl.capture_helicopter_photo(nullptr, sim, 0);
 
-  // Frame 2: wash entire visible area cleanly (no spray drops yet) -> grime pixels must disappear!
-  sim.wash_sphere({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, false, 350.0f, 1.0f);
-  const std::vector<uint8_t> clean_px = render_once();
+  const char* dump_path = std::getenv("THPS_POWERWASH_STAIN_DUMP");
+  if (dump_path && *dump_path) {
+    thps::write_png(std::string(dump_path) + "/pw_stains_heli.png", dirty_px, W, H);
+  }
+
+  // Frame 2: timelapse playback draws the captured helicopter photo cleanly!
+  const std::vector<uint8_t> photo_px = render_once(true);
+  const size_t photo_lit = count_lit_pixels(photo_px);
+  if (dump_path && *dump_path) {
+    thps::write_png(std::string(dump_path) + "/pw_timelapse_frame.png", photo_px, W, H);
+  }
+
+  // Frame 3: wash entire floor -> stain pixels disappear!
+  sim.wash_sphere({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, false, 500.0f, 1.0f);
+  const std::vector<uint8_t> clean_px = render_once(false);
   const size_t clean_lit = count_lit_pixels(clean_px);
 
-  // Frame 3: re-dirty and emit water spray droplets via tick() to exercise spray shader path too.
+  // Frame 4: re-dirty and emit combo-gated spray droplets + stream.
   sim.reset_dirt();
-  sim.tick({0.0f, 30.0f, 0.0f}, {0, -4096, 0}, {0, 0, -4096}, {0, 0, 12 * 4096}, thps::phys::kGround, nullptr, true, 1.0f);
-  const std::vector<uint8_t> spray_px = render_once();
+  pw::WashScoreInput combo;
+  combo.combo_base = 1200;
+  combo.combo_tricks = 3;
+  sim.tick({0.0f, 30.0f, 0.0f}, {0, -4096, 0}, {0, 0, -4096}, {0, 0, 12 * 4096}, thps::phys::kGround, nullptr, true, 1.0f, combo);
+  const std::vector<uint8_t> spray_px = render_once(false);
   const size_t spray_lit = count_lit_pixels(spray_px);
   const GLenum gl_err = glGetError();
 
@@ -162,20 +181,24 @@ int main() {
     std::fprintf(stderr, "FAIL: GL error 0x%x during PowerwashGl::draw\n", gl_err);
     return 1;
   }
-  if (dirty_lit < 200) {
-    std::fprintf(stderr, "FAIL: expected dirty floor to draw visible grime (lit=%zu)\n", dirty_lit);
+  if (!cap_ok || photo_lit < 1000) {
+    std::fprintf(stderr, "FAIL: helicopter photo capture/timelapse playback failed (cap=%d lit=%zu)\n", cap_ok ? 1 : 0, photo_lit);
+    return 1;
+  }
+  if (dirty_lit < 800) {
+    std::fprintf(stderr, "FAIL: expected multi-stain splots to draw visible pixels (lit=%zu)\n", dirty_lit);
     return 1;
   }
   if (clean_lit >= dirty_lit / 4) {
-    std::fprintf(stderr, "FAIL: expected washing floor to clear grime pixels (dirty=%zu clean=%zu)\n", dirty_lit, clean_lit);
+    std::fprintf(stderr, "FAIL: expected washing floor to clear stain pixels (dirty=%zu clean=%zu)\n", dirty_lit, clean_lit);
     return 1;
   }
   if (spray_lit == 0) {
-    std::fprintf(stderr, "FAIL: expected re-dirty + spray frame to draw visible pixels\n");
+    std::fprintf(stderr, "FAIL: expected re-dirty + combo spray frame to draw visible pixels\n");
     return 1;
   }
 
-  std::printf("powerwash shader GLES 3.0 check passed (dirty_px=%zu clean_px=%zu spray_px=%zu)\n",
-              dirty_lit, clean_lit, spray_lit);
+  std::printf("powerwash shader GLES 3.0 check passed (dirty_px=%zu clean_px=%zu spray_px=%zu photo_px=%zu)\n",
+              dirty_lit, clean_lit, spray_lit, photo_lit);
   return 0;
 }
